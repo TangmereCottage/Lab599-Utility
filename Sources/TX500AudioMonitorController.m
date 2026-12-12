@@ -63,6 +63,11 @@
 @property (nonatomic, assign, readwrite) uint64_t currentFrequencyHz;
 @property (nonatomic, copy, readwrite) NSString *currentMode;
 @property (nonatomic, assign, readwrite) NSInteger currentSMeter;
+// YES once the frequency came from the radio (a CAT read) or from an absolute
+// tune the operator asked for. Until then the page has no frequency to show
+// and must not tune relative to one.
+@property (nonatomic, assign) BOOL radioFrequencyKnown;
+@property (nonatomic, assign) NSInteger catFrequencyReadFailures;
 @property (nonatomic, strong) TX500VFOTextField *vfoFreqLabel;
 @property (nonatomic, strong) NSTextField *vfoBandLabel;
 @property (nonatomic, strong) NSTextField *sMeterLabel;
@@ -140,9 +145,11 @@
     self = [super init];
     if (self) {
         _engine = [TX500AudioEngine new];
-        _currentFrequencyHz = 14074000; // Default 20m FT8
-        _currentMode = @"USB";
-        _currentSMeter = 7;
+        // No placeholder frequency, mode or S-meter: a made-up 14.074 MHz looked
+        // like a reading, and a step or scroll from it retuned the radio to 20 m.
+        _currentFrequencyHz = 0;
+        _currentMode = @"";
+        _currentSMeter = 0;
         _currentTuningStepHz = 100;
         _isCATPolling = NO;
         _isGuideCollapsed = [[NSUserDefaults standardUserDefaults] boolForKey:@"TX500_AudioCableGuideCollapsed"];
@@ -720,7 +727,7 @@
     title.textColor = [NSColor secondaryLabelColor];
 
     // Digital Frequency Readout with Scroll Wheel Tuning
-    TX500VFOTextField *vfoField = [TX500VFOTextField labelWithString:@"14.074.000 MHz"];
+    TX500VFOTextField *vfoField = [TX500VFOTextField labelWithString:@"Reading radio\u2026"];
     vfoField.font = [NSFont monospacedSystemFontOfSize:17 weight:NSFontWeightHeavy];
     vfoField.textColor = [NSColor colorWithCalibratedRed:0.2 green:0.85 blue:0.95 alpha:1.0];
     vfoField.toolTip = @"Scroll with mouse wheel or trackpad to fine-tune VFO frequency";
@@ -737,11 +744,11 @@
     };
     self.vfoFreqLabel = vfoField;
 
-    self.vfoBandLabel = [NSTextField labelWithString:@"20m Band"];
+    self.vfoBandLabel = [NSTextField labelWithString:@"No CAT reply yet"];
     self.vfoBandLabel.font = [NSFont systemFontOfSize:10.5 weight:NSFontWeightBold];
     self.vfoBandLabel.textColor = [NSColor systemOrangeColor];
 
-    self.sMeterLabel = [NSTextField labelWithString:@"[ ■■■■■■■□□□ S7 ]"];
+    self.sMeterLabel = [NSTextField labelWithString:[TX500AudioMonitorController sMeterBarForLevel:0]];
     self.sMeterLabel.font = [NSFont monospacedSystemFontOfSize:10 weight:NSFontWeightMedium];
     self.sMeterLabel.textColor = [NSColor colorWithCalibratedRed:0.4 green:0.85 blue:0.5 alpha:1.0];
 
@@ -780,7 +787,7 @@
                                                                       target:self
                                                                       action:@selector(modeSegmentChanged:)];
     self.modeSegmentControl.controlSize = NSControlSizeSmall;
-    self.modeSegmentControl.selectedSegment = 1; // Default USB
+    self.modeSegmentControl.selectedSegment = -1; // Nothing selected until the radio's mode is read
     self.modeSegmentControl.translatesAutoresizingMaskIntoConstraints = NO;
 
     NSStackView *vStack = [NSStackView stackViewWithViews:@[
@@ -1494,6 +1501,12 @@
 }
 
 - (void)updateVFOReadout {
+    if (!self.radioFrequencyKnown) {
+        self.vfoFreqLabel.stringValue = @"Reading radio\u2026";
+        self.vfoBandLabel.stringValue = @"No CAT reply yet";
+        self.sMeterLabel.stringValue = [TX500AudioMonitorController sMeterBarForLevel:self.currentSMeter];
+        return;
+    }
     double mhz = (double)self.currentFrequencyHz / 1000000.0;
     self.vfoFreqLabel.stringValue = [NSString stringWithFormat:@"%.3f MHz", mhz];
     self.vfoBandLabel.stringValue = [TX500AudioMonitorController bandNameForFrequencyHz:self.currentFrequencyHz];
@@ -1542,7 +1555,14 @@
 - (void)stepUp1k:(id)sender   { [self tuneStep:1000]; }
 - (void)stepUp5k:(id)sender   { [self tuneStep:5000]; }
 
+- (BOOL)requireKnownRadioFrequencyFor:(NSString *)action {
+    if (self.radioFrequencyKnown) return YES;
+    if (self.logHandler) self.logHandler([NSString stringWithFormat:@"%@: the radio's frequency has not been read over CAT yet. Check the CAT port, or pick a bookmark or quick jump to set a frequency.", action]);
+    return NO;
+}
+
 - (void)tuneStep:(NSInteger)deltaHz {
+    if (![self requireKnownRadioFrequencyFor:@"Not tuned"]) return;
     int64_t newHz = (int64_t)self.currentFrequencyHz + deltaHz;
     if (newHz < 100000) newHz = 100000;
     if (newHz > 160000000) newHz = 160000000;
@@ -1551,6 +1571,8 @@
 
 - (void)tuneRadioToFrequencyHz:(uint64_t)freqHz {
     _currentFrequencyHz = freqHz;
+    self.radioFrequencyKnown = YES; // an absolute frequency the operator chose
+    self.catFrequencyReadFailures = 0;
     [self updateVFOReadout];
     NSString *faCmd = [NSString stringWithFormat:@"FA%011llu;", (unsigned long long)freqHz];
     if (self.serialCommandSender) {
@@ -1635,6 +1657,7 @@
 
 - (void)addBookmarkClicked:(id)sender {
     (void)sender;
+    if (![self requireKnownRadioFrequencyFor:@"Bookmark not saved"]) return;
     double mhz = (double)self.currentFrequencyHz / 1e6;
     NSString *band = [TX500AudioMonitorController bandNameForFrequencyHz:self.currentFrequencyHz];
     NSString *suggestedName = [NSString stringWithFormat:@"%@ - %.3f MHz", band, mhz];
@@ -1695,6 +1718,7 @@
 }
 
 - (void)bookmarkCurrentFrequencyWithLabel:(nullable NSString *)label {
+    if (![self requireKnownRadioFrequencyFor:@"Bookmark not saved"]) return;
     NSString *finalLabel = label.length > 0 ? label : [NSString stringWithFormat:@"%.3f MHz", (double)self.currentFrequencyHz / 1e6];
     NSDictionary *entry = @{
         @"label": finalLabel,
@@ -1734,6 +1758,8 @@
 - (void)startCATSync {
     if (self.catPollTimer) return;
     self.catPollTimer = [NSTimer scheduledTimerWithTimeInterval:0.6 target:self selector:@selector(pollCATRadioState:) userInfo:nil repeats:YES];
+    // Read the radio now instead of showing nothing until the first tick.
+    [self pollCATRadioState:self.catPollTimer];
 }
 
 - (void)stopCATSync {
@@ -1794,8 +1820,15 @@
             typeof(weakSelf) uiSelf = weakSelf;
             if (!uiSelf) return;
 
-            if (parsedHz > 100000 && parsedHz != uiSelf.currentFrequencyHz) {
+            if (parsedHz > 100000) {
+                BOOL changed = parsedHz != uiSelf.currentFrequencyHz || !uiSelf.radioFrequencyKnown;
                 uiSelf.currentFrequencyHz = parsedHz;
+                uiSelf.radioFrequencyKnown = YES;
+                uiSelf.catFrequencyReadFailures = 0;
+                if (changed) [uiSelf updateVFOReadout];
+            } else if (++uiSelf.catFrequencyReadFailures >= 5 && uiSelf.radioFrequencyKnown) {
+                // The radio has stopped answering: stop presenting the last value as current.
+                uiSelf.radioFrequencyKnown = NO;
                 [uiSelf updateVFOReadout];
             }
             if (parsedMode.length > 0 && ![parsedMode isEqualToString:uiSelf.currentMode]) {
@@ -1880,6 +1913,7 @@
 
 - (void)quickLogClicked:(id)sender {
     (void)sender;
+    if (![self requireKnownRadioFrequencyFor:@"Quick Log not opened"]) return;
     if (self.onQuickLogRequested) {
         self.onQuickLogRequested(self.currentFrequencyHz, self.currentMode);
     }

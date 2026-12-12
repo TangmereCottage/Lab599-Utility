@@ -27,6 +27,15 @@
 #import "TX500LogbookController.h"
 #import "TX500LogbookManager.h"
 #import "TX500CloudSettingsController.h"
+
+static NSString * const kLastCATPortKey = @"TX500_LastCATPort";
+
+// CAT adapters appear as cu.usbserial-*, cu.usbmodem*, cu.SLAB_USBtoUART or
+// cu.wchusbserial*. Other cu.* entries (headphones, phones) are serial ports
+// in name only and can never be the radio.
+static BOOL TX500PortLooksLikeUSBSerial(NSString *path) {
+    return [path.lastPathComponent.lowercaseString containsString:@"usb"];
+}
 #import "Lab599FamilyFleet.h"
 #import "TX500ModController.h"
 #import "TX500CATTest.h"
@@ -424,9 +433,12 @@ static NSInteger CWReceiveMode(NSString *command) {
     self.radioPictureConfirmedHash = nil;
     self.verifyRadioButton.enabled = NO;
     self.stationPort=[self currentStationPort];
+    // Remember the operator's own choice so the next launch starts on it.
+    if(self.stationPort.length) [NSUserDefaults.standardUserDefaults setObject:self.stationPort forKey:kLastCATPortKey];
     [self.tools portsAvailable:self.hasPorts];
     if(self.stationCore.owner.length) [self.stationCore selectOwner:self.stationCore.owner port:self.stationPort error:nil];
     if (self.operationPicker.selectedSegment == 12) [self.ft8StationController refreshRadioFrequency];
+    [self updateConnectionStatusBar]; // the pill now depends on which port is selected
 }
 - (NSString *)currentStationPort { return self.hasPorts ? self.portMenu.selectedItem.title : @""; }
 - (BOOL)applicationUpdateIsSafe {
@@ -2038,8 +2050,18 @@ static NSInteger CWReceiveMode(NSString *command) {
     for (NSString *name in ports) {
         [self.portMenu addItemWithTitle:[@"/dev/" stringByAppendingString:name]];
     }
+    // Keep the current selection; otherwise the port chosen last time;
+    // otherwise a USB serial adapter. The menu is alphabetical, so without
+    // this a paired headset's port could be picked ahead of the radio's.
+    NSString *remembered = [NSUserDefaults.standardUserDefaults stringForKey:kLastCATPortKey];
     if (previous && [self.portMenu itemWithTitle:previous]) {
         [self.portMenu selectItemWithTitle:previous];
+    } else if (remembered.length && [self.portMenu itemWithTitle:remembered]) {
+        [self.portMenu selectItemWithTitle:remembered];
+    } else {
+        for (NSMenuItem *item in self.portMenu.itemArray) {
+            if (TX500PortLooksLikeUSBSerial(item.title)) { [self.portMenu selectItem:item]; break; }
+        }
     }
     self.portMenu.enabled = self.hasPorts;
     if (![previous isEqualToString:self.portMenu.selectedItem.title]) {
@@ -2338,6 +2360,13 @@ static NSInteger CWReceiveMode(NSString *command) {
         self.connectionStatusLabel.textColor = [NSColor colorWithSRGBRed:0.12 green:0.65 blue:0.25 alpha:1.0];
         self.statusPillBox.fillColor   = [NSColor colorWithSRGBRed:0.20 green:0.75 blue:0.35 alpha:0.12];
         self.statusPillBox.borderColor = [NSColor colorWithSRGBRed:0.20 green:0.75 blue:0.35 alpha:0.35];
+    } else if (self.hasPorts && !TX500PortLooksLikeUSBSerial(self.portMenu.selectedItem.title ?: @"")) {
+        // A port is selected, but it is not a USB serial adapter.
+        self.statusLEDView.layer.backgroundColor = [NSColor systemOrangeColor].CGColor;
+        self.connectionStatusLabel.stringValue = @"Check CAT port";
+        self.connectionStatusLabel.textColor = [NSColor systemOrangeColor];
+        self.statusPillBox.fillColor   = [[NSColor systemOrangeColor] colorWithAlphaComponent:0.12];
+        self.statusPillBox.borderColor = [[NSColor systemOrangeColor] colorWithAlphaComponent:0.35];
     } else if (self.hasPorts) {
         // CAT port detected but nothing actively streaming
         self.statusLEDView.layer.backgroundColor = [NSColor colorWithSRGBRed:0.20 green:0.75 blue:0.35 alpha:1.0].CGColor;
