@@ -1337,7 +1337,22 @@
 
 #pragma mark - Device & Status Updates
 
+// A pop-up with no explicit selection displays its first item, which made an
+// unchosen or unplugged device look selected while the engine had none. When
+// the engine's device is not in the list, say so instead.
+- (void)showUnselectedPlaceholderInPopup:(NSPopUpButton *)popup
+                               engineUID:(NSString *)uid
+                             neverChosen:(NSString *)neverChosen
+                            disconnected:(NSString *)disconnected {
+    BOOL hasChoice = uid.length > 0 && ![uid isEqualToString:@"default"];
+    [popup insertItemWithTitle:hasChoice ? disconnected : neverChosen atIndex:0];
+    NSMenuItem *placeholder = [popup itemAtIndex:0];
+    placeholder.representedObject = nil; // the selection handlers ignore it
+    [popup selectItem:placeholder];
+}
+
 - (void)updateDeviceMenus {
+    BOOL inputMatched = NO, outputMatched = NO;
     [self.inputDevicePopup removeAllItems];
     for (TX500AudioDeviceItem *item in self.engine.inputDevices) {
         NSString *disp = item.name;
@@ -1352,7 +1367,13 @@
         self.inputDevicePopup.lastItem.representedObject = item.uid;
         if ([item.uid isEqualToString:self.engine.selectedInputDeviceUID]) {
             [self.inputDevicePopup selectItem:self.inputDevicePopup.lastItem];
+            inputMatched = YES;
         }
+    }
+    if (!inputMatched) {
+        [self showUnselectedPlaceholderInPopup:self.inputDevicePopup engineUID:self.engine.selectedInputDeviceUID
+                                   neverChosen:@"Choose the radio input\u2026"
+                                  disconnected:@"Not connected: choose an input\u2026"];
     }
     [self.inputDevicePopup.menu addItem:[NSMenuItem separatorItem]];
     NSMenuItem *refreshIn = [[NSMenuItem alloc] initWithTitle:@"🔄 Refresh Audio Devices..." action:@selector(refreshAudioDevicesAction:) keyEquivalent:@""];
@@ -1374,7 +1395,13 @@
         self.outputDevicePopup.lastItem.representedObject = item.uid;
         if ([item.uid isEqualToString:self.engine.selectedOutputDeviceUID]) {
             [self.outputDevicePopup selectItem:self.outputDevicePopup.lastItem];
+            outputMatched = YES;
         }
+    }
+    if (!outputMatched) {
+        [self showUnselectedPlaceholderInPopup:self.outputDevicePopup engineUID:self.engine.selectedOutputDeviceUID
+                                   neverChosen:@"Choose headphones or speakers\u2026"
+                                  disconnected:@"Not connected: choose an output\u2026"];
     }
     [self.outputDevicePopup.menu addItem:[NSMenuItem separatorItem]];
     NSMenuItem *refreshOut = [[NSMenuItem alloc] initWithTitle:@"🔄 Refresh Audio Devices..." action:@selector(refreshAudioDevicesAction:) keyEquivalent:@""];
