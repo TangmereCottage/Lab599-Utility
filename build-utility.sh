@@ -112,13 +112,16 @@ fi
 
 [ "${1:-}" != "--test-only" ] || exit 0
 
-# Increment for a new version, or rebuild the committed version for a release.
+# The version and build number stay as committed unless a bump is asked for:
+# --bump (increment, build, install) or --build-only (increment, build).
+# A plain run rebuilds the current version, so day-to-day builds no longer
+# leave Info.plist and project.pbxproj modified.
 CURRENT_BUILD=$(/usr/libexec/PlistBuddy -c "Print :CFBundleVersion" Resources/Info.plist 2>/dev/null || echo "13")
 CURRENT_VER=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" Resources/Info.plist 2>/dev/null || echo "2.7")
-if [ "${1:-}" = "--build-current" ]; then
+if [ "${1:-}" != "--bump" ] && [ "${1:-}" != "--build-only" ]; then
     NEW_BUILD=$CURRENT_BUILD
     NEW_VER=$CURRENT_VER
-    echo "==> Rebuilding committed version: $NEW_VER (Build $NEW_BUILD)"
+    echo "==> Building current version: $NEW_VER (Build $NEW_BUILD). Use --bump to increment."
 else
     NEW_BUILD=$((CURRENT_BUILD + 1))
     MAJOR=$(echo "$CURRENT_VER" | cut -d. -f1)

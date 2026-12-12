@@ -220,7 +220,7 @@ With Apple Command Line Tools or Xcode installed, build without replacing the in
 sh build-utility.sh --build-only
 ```
 
-The output is `Lab599 Utility.app`, a universal `arm64`/`x86_64` bundle. `--build-only` increments the source version and build number. To rebuild the current source version without changing either number, use `sh build-utility.sh --build-current`.
+The output is `Lab599 Utility.app`, a universal `arm64`/`x86_64` bundle. `--build-only` increments the source version and build number. To rebuild the current source version without changing either number, use `sh build-utility.sh --build-current`. Running `sh build-utility.sh` with no option also keeps both numbers, then builds and installs the app into `/Applications`; `sh build-utility.sh --bump` does the same after incrementing them.
 
 ```sh
 sh build-utility.sh --test-only
