@@ -189,7 +189,21 @@ done
 /bin/rm -f "$APP_NAME/Contents/Resources/Manual/tx500_ft8_macos_v6.pdf"
 xattr -cr "$APP_NAME" 2>/dev/null || true
 
-codesign --force --sign - "$APP_NAME"
+# An ad hoc signature is different on every build, so macOS treats each rebuild
+# as a new app and drops its Microphone, Keychain and other permissions. When a
+# code-signing identity with this name is in the keychain, sign with it and the
+# permissions carry over from build to build. Without one, sign ad hoc as before.
+SIGN_IDENTITY="${LAB599_SIGN_IDENTITY:-Lab599 Local Signing}"
+if /usr/bin/security find-identity -p codesigning 2>/dev/null | grep -F -q "\"$SIGN_IDENTITY\""; then
+    echo "==> Signing with identity: $SIGN_IDENTITY"
+    codesign --force --sign "$SIGN_IDENTITY" "$APP_NAME" || {
+        echo "==> Signing with \"$SIGN_IDENTITY\" failed (expired or locked?); signing ad hoc instead." >&2
+        codesign --force --sign - "$APP_NAME"
+    }
+else
+    echo "==> No \"$SIGN_IDENTITY\" signing identity found; signing ad hoc. macOS permissions reset on each build."
+    codesign --force --sign - "$APP_NAME"
+fi
 codesign --verify --deep --strict "$APP_NAME"
 plutil -lint "$APP_NAME/Contents/Info.plist"
 echo "Built $APP_NAME successfully with architectures:"
