@@ -86,6 +86,39 @@ int main(void) {
         [supervisor evaluate]; Spin();
         Check(supervisor.audioPresent && supervisor.ready, @"The named radio input counts");
 
+        // The same interface in another USB socket: its ID differs only by location.
+        NSString *saved = @"AppleUSBAudioEngine:C-Media Electronics Inc.:USB Audio Device:120000:2,1";
+        NSString *moved = @"AppleUSBAudioEngine:C-Media Electronics Inc.:USB Audio Device:1120000:2,1";
+        NSArray *one = @[@{@"name": @"USB Audio Device", @"uid": moved}, @{@"name": @"MacBook Pro Microphone", @"uid": @"builtin"}];
+        BOOL unsure = YES;
+        Check([[TX500ConnectionSupervisor deviceUIDMatchingSavedUID:saved inDevices:@[@{@"name": @"USB Audio Device", @"uid": saved}] ambiguous:&unsure] isEqual:saved] && !unsure, @"A saved device that is present is itself");
+        Check([[TX500ConnectionSupervisor deviceUIDMatchingSavedUID:saved inDevices:one ambiguous:&unsure] isEqual:moved] && !unsure, @"A saved device found at another USB location is recognised");
+        NSArray *two = [one arrayByAddingObject:@{@"name": @"USB Audio Device", @"uid": @"AppleUSBAudioEngine:C-Media Electronics Inc.:USB Audio Device:2120000:2,1"}];
+        Check([TX500ConnectionSupervisor deviceUIDMatchingSavedUID:saved inDevices:two ambiguous:&unsure] == nil && unsure, @"Two such devices are not guessed between");
+        NSArray *others = @[@{@"name": @"Speakerphone", @"uid": @"AppleUSBAudioEngine:Acme:Speakerphone:1120000:1,2"},
+                            @{@"name": @"Headset", @"uid": @"AppleUSBAudioEngine:Acme:Headset:2120000:2,1"}];
+        Check([TX500ConnectionSupervisor deviceUIDMatchingSavedUID:saved inDevices:others ambiguous:&unsure] == nil && !unsure, @"A headset, or a device with another stream layout and another name, is not the saved input");
+        // The same socket, but the interface came up with its name unread.
+        NSString *unnamed = @"AppleUSBAudioEngine:Unknown Manufacturer:Unknown USB Audio Device:120000:2,1";
+        NSArray *renamed = @[@{@"name": @"Unknown USB Audio Device", @"uid": unnamed}, @{@"name": @"MacBook Pro Microphone", @"uid": @"builtin"}];
+        Check([[TX500ConnectionSupervisor deviceUIDMatchingSavedUID:saved inDevices:renamed ambiguous:&unsure] isEqual:unnamed] && !unsure, @"An interface in the same socket under another name is recognised");
+        NSString *both = @"AppleUSBAudioEngine:Unknown Manufacturer:Unknown USB Audio Device:3120000:2,1";
+        Check([[TX500ConnectionSupervisor deviceUIDMatchingSavedUID:saved inDevices:@[@{@"name": @"Unknown USB Audio Device", @"uid": both}] ambiguous:&unsure] isEqual:both] && !unsure, @"Another socket and another name: a lone USB sound device is still taken to be it");
+        Check([TX500ConnectionSupervisor deviceUIDMatchingSavedUID:saved inDevices:@[@{@"name": @"Unknown USB Audio Device", @"uid": both}, @{@"name": @"USB Audio CODEC", @"uid": @"AppleUSBAudioEngine:Burr-Brown:USB Audio CODEC:5000:2"}] ambiguous:&unsure] == nil && unsure, @"Two unrelated USB sound devices are not guessed between");
+        Check([TX500ConnectionSupervisor deviceUIDMatchingSavedUID:@"builtin-gone" inDevices:one ambiguous:&unsure] == nil && [TX500ConnectionSupervisor deviceUIDMatchingSavedUID:nil inDevices:one ambiguous:NULL] == nil, @"Other kinds of ID, and no ID, match nothing");
+        supervisor.radioAudioUID = saved; inputs = one;
+        [supervisor evaluate]; Spin();
+        Check(supervisor.audioPresent && supervisor.ready && [supervisor.audioUID isEqual:moved] && [supervisor.relocatedAudioUID isEqual:moved], @"The supervisor uses the moved device and reports where it went");
+        inputs = two;
+        [supervisor evaluate]; Spin();
+        Check(!supervisor.audioPresent && supervisor.audioAmbiguous && [supervisor.summary isEqual:@"Radio connected, choose its audio"] && [supervisor.advice containsString:@"Choose"], @"With two candidates it asks the operator to choose");
+        supervisor.radioAudioUID = moved; inputs = one;
+        [supervisor evaluate]; Spin();
+        Check(supervisor.ready && supervisor.relocatedAudioUID.length == 0 && !supervisor.audioAmbiguous, @"Once the profile points at the new location there is nothing left to report");
+        supervisor.radioAudioUID = @"usb-1";
+        inputs = @[@{@"name": @"MacBook Pro Microphone", @"uid": @"builtin"}, @{@"name": @"USB Audio Device", @"uid": @"usb-1"}];
+        [supervisor evaluate]; Spin();
+
         // Retuning updates the pill but does not fill the log.
         NSUInteger logged = log.count, events = stateEvents;
         @synchronized (radio) { radio.state[@"frequency"] = @14074000; radio.state[@"mode"] = @2; }

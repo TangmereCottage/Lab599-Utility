@@ -23,6 +23,7 @@
 #import "TX500RigctlServer.h"
 #import "TX500ConnectionSupervisor.h"
 #import "TX500StationCheck.h"
+#import "TX500RadioAudioInput.h"
 #import "TX500XaraModem.h"
 #import "TX500WinlinkController.h"
 #import "TX500DXClusterController.h"
@@ -299,6 +300,7 @@ static void dumpViewTree(NSView *v, int depth, NSMutableString *outStr) {
 @property(nonatomic, strong) TX500RigctlServer *rigControlServer;
 @property(nonatomic, strong) TX500ConnectionSupervisor *connectionSupervisor;
 @property(nonatomic, strong) TX500StationCheckWindowController *stationCheckController;
+@property(nonatomic, copy) NSString *lastAdoptedRadioAudioUID;
 @property(nonatomic, strong) TX500WinlinkController *winlinkController;
 @property(nonatomic, strong) NSMenuItem *rigControlMenuItem;
 @property(nonatomic, strong) TX500StationController *stationController;
@@ -452,6 +454,38 @@ static NSInteger CWReceiveMode(NSString *command) {
     if (self.operationPicker.selectedSegment == 12) [self.ft8StationController refreshRadioFrequency];
     [self updateConnectionStatusBar]; // the pill now depends on which port is selected
 }
+#pragma mark - Radio sound device in another USB socket
+
+// The station profile remembers the radio's sound device by an ID that contains its USB
+// location. When the supervisor finds the same interface in another socket, point the profile
+// at it, input and output alike, so every engine follows without the operator choosing again.
+- (void)adoptRelocatedRadioAudioIfNeeded {
+    NSString *moved = self.connectionSupervisor.relocatedAudioUID;
+    if (!moved.length || [moved isEqual:self.lastAdoptedRadioAudioUID]) return;
+    if (self.busy || self.stationCore.ownsTX) return; // tried again at the next change of state
+    // Only with the radio itself answering on its cable: a headset that happens to be the one
+    // USB sound device left after the radio was unplugged must never become "the radio".
+    if (self.connectionSupervisor.state != TX500LinkConnected) return;
+    TX500StationStore *store = TX500StationStore.sharedStore;
+    NSMutableDictionary *profile = [store.activeProfile mutableCopy];
+    NSString *oldInput = profile[@"radioInput"];
+    if (![oldInput isKindOfClass:NSString.class] || !oldInput.length || [oldInput isEqual:moved]) return;
+    self.lastAdoptedRadioAudioUID = moved; // one attempt per location, whatever the outcome
+    profile[@"radioInput"] = moved;
+    NSString *oldOutput = profile[@"radioOutput"];
+    if ([oldOutput isKindOfClass:NSString.class] && oldOutput.length) {
+        NSString *newOutput = [TX500ConnectionSupervisor deviceUIDMatchingSavedUID:oldOutput
+            inDevices:[TX500ConnectionSupervisor systemAudioDevicesWithInput:NO] ambiguous:NULL];
+        if (newOutput.length) profile[@"radioOutput"] = newOutput;
+    }
+    NSError *failure = nil;
+    if (![store saveProfile:profile activate:NO error:&failure]) {
+        [self appendLog:[NSString stringWithFormat:@"The radio's sound device is in another USB socket, but the station profile could not be updated: %@ Choose the radio's input on the Station page.", failure.localizedDescription ?: @"unknown reason"]];
+        return;
+    }
+    [self appendLog:@"The radio's sound device is in another USB socket than last time. The station profile now points at it; nothing needs choosing again."];
+}
+
 #pragma mark - Station Check
 
 - (TX500StationCheckInputs *)stationCheckInputs {
@@ -1328,10 +1362,13 @@ static NSInteger CWReceiveMode(NSString *command) {
 
     __weak AppDelegate *weakSelf = self;
     self.stationCore=[TX500StationCore new];
+    // The shared audio input reports stalls, unplugs and recoveries in the log.
+    TX500RadioAudioInput.sharedInput.logHandler=^(NSString *message) { [weakSelf appendLog:message]; };
+    TX500RadioAudioInput.sharedInput.statusChanged=^{ [weakSelf.stationCheckController refresh]; };
     // Watches the cable, the radio and its sound device, and says in one place what is missing.
     self.connectionSupervisor=[[TX500ConnectionSupervisor alloc] initWithCore:self.stationCore];
     self.connectionSupervisor.logHandler=^(NSString *message) { [weakSelf appendLog:message]; };
-    self.connectionSupervisor.stateChanged=^{ [weakSelf updateConnectionStatusBar]; [weakSelf.stationCheckController refresh]; };
+    self.connectionSupervisor.stateChanged=^{ [weakSelf adoptRelocatedRadioAudioIfNeeded]; [weakSelf updateConnectionStatusBar]; [weakSelf.stationCheckController refresh]; };
     self.connectionSupervisor.portsChanged=^{
         // A cable was plugged in or pulled: rebuild the port menu, which reselects the remembered
         // port and reopens CAT on it. Never in the middle of a firmware or settings transfer.

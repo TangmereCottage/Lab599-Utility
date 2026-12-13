@@ -5,7 +5,7 @@
 static const NSTimeInterval kCheckInterval = 3.0;
 static const NSUInteger kFailuresBeforeNotAnswering = 2;
 
-static NSArray<NSDictionary<NSString *, NSString *> *> *TX500SystemAudioInputs(void) {
+static NSArray<NSDictionary<NSString *, NSString *> *> *TX500SystemAudioDevices(BOOL input) {
     NSMutableArray *found = [NSMutableArray array];
     AudioObjectPropertyAddress address = {kAudioHardwarePropertyDevices, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
     UInt32 size = 0;
@@ -15,7 +15,7 @@ static NSArray<NSDictionary<NSString *, NSString *> *> *TX500SystemAudioInputs(v
     const AudioObjectID *devices = storage.bytes;
     NSUInteger count = size / sizeof(AudioObjectID);
     for (NSUInteger i = 0; i < count; i++) {
-        AudioObjectPropertyAddress streams = {kAudioDevicePropertyStreams, kAudioObjectPropertyScopeInput, kAudioObjectPropertyElementMain};
+        AudioObjectPropertyAddress streams = {kAudioDevicePropertyStreams, input ? kAudioObjectPropertyScopeInput : kAudioObjectPropertyScopeOutput, kAudioObjectPropertyElementMain};
         UInt32 streamBytes = 0;
         if (AudioObjectGetPropertyDataSize(devices[i], &streams, 0, NULL, &streamBytes) != noErr || streamBytes == 0) continue;
         CFStringRef name = NULL, uid = NULL;
@@ -39,6 +39,8 @@ static NSArray<NSDictionary<NSString *, NSString *> *> *TX500SystemAudioInputs(v
 @property (atomic, readwrite) BOOL audioPresent;
 @property (atomic, readwrite, copy) NSString *audioName;
 @property (atomic, readwrite, copy) NSString *audioUID;
+@property (atomic, readwrite, copy) NSString *relocatedAudioUID;
+@property (atomic, readwrite) BOOL audioAmbiguous;
 @property (atomic, readwrite, copy) NSArray<NSString *> *ports;
 @end
 
@@ -48,17 +50,17 @@ static NSArray<NSDictionary<NSString *, NSString *> *> *TX500SystemAudioInputs(v
     dispatch_source_t _timer;
     NSUInteger _failures;
     BOOL _havePorts;
-    NSString *_lastSummary, *_lastAdvice, *_lastLogged;
+    NSString *_lastSummary, *_lastAdvice, *_lastLogged, *_audioDiagnosis;
 }
 
 - (instancetype)initWithCore:(TX500StationCore *)core {
     if ((self = [super init])) {
         _core = core;
         _queue = dispatch_queue_create("com.lab599.connection-supervisor", DISPATCH_QUEUE_SERIAL);
-        _selectedPort = @""; _audioName = @""; _audioUID = @""; _ports = @[];
-        _lastSummary = @""; _lastAdvice = @""; _lastLogged = @"";
+        _selectedPort = @""; _audioName = @""; _audioUID = @""; _relocatedAudioUID = @""; _ports = @[];
+        _lastSummary = @""; _lastAdvice = @""; _lastLogged = @""; _audioDiagnosis = @"";
         _portLister = ^NSArray<NSString *> * { return [TX500ConnectionSupervisor systemSerialPorts]; };
-        _audioInputLister = ^NSArray<NSDictionary<NSString *, NSString *> *> * { return TX500SystemAudioInputs(); };
+        _audioInputLister = ^NSArray<NSDictionary<NSString *, NSString *> *> * { return TX500SystemAudioDevices(YES); };
     }
     return self;
 }
@@ -72,6 +74,42 @@ static NSArray<NSDictionary<NSString *, NSString *> *> *TX500SystemAudioInputs(v
         [ports addObject:[@"/dev/" stringByAppendingString:name]];
     }
     return [ports sortedArrayUsingSelector:@selector(localizedStandardCompare:)];
+}
++ (NSArray<NSDictionary<NSString *, NSString *> *> *)systemAudioDevicesWithInput:(BOOL)input { return TX500SystemAudioDevices(input); }
+// The parts of AppleUSBAudioEngine:<maker>:<product>:<location>:<streams>, or nil for any other form.
++ (NSDictionary<NSString *, NSString *> *)partsOfUSBAudioUID:(NSString *)uid {
+    NSArray<NSString *> *parts = [uid componentsSeparatedByString:@":"];
+    if (parts.count < 5 || ![parts.firstObject isEqualToString:@"AppleUSBAudioEngine"]) return nil;
+    NSArray<NSString *> *identity = [parts subarrayWithRange:NSMakeRange(1, parts.count - 3)];
+    return @{@"identity": [identity componentsJoinedByString:@":"], @"location": parts[parts.count - 2], @"streams": parts.lastObject};
+}
++ (NSString *)deviceUIDMatchingSavedUID:(NSString *)savedUID inDevices:(NSArray<NSDictionary<NSString *, NSString *> *> *)devices ambiguous:(BOOL *)ambiguous {
+    if (ambiguous) *ambiguous = NO;
+    if (!savedUID.length) return nil;
+    for (NSDictionary<NSString *, NSString *> *device in devices) if ([device[@"uid"] isEqual:savedUID]) return savedUID;
+    NSDictionary<NSString *, NSString *> *saved = [self partsOfUSBAudioUID:savedUID];
+    if (!saved) return nil;
+    // The same physical interface can come back under another ID in two ways:
+    //  - in another USB socket: same maker and product, another location;
+    //  - in the same socket with its name unread ("Unknown USB Audio Device"), which a marginal
+    //    USB connection produces: same location, another maker and product.
+    // Failing both, a lone generic USB sound device is taken to be it. More than one candidate
+    // at any step is never guessed between.
+    NSMutableArray<NSString *> *sameIdentity = [NSMutableArray array], *sameSocket = [NSMutableArray array], *generic = [NSMutableArray array];
+    for (NSDictionary<NSString *, NSString *> *device in devices) {
+        NSString *uid = device[@"uid"];
+        NSDictionary<NSString *, NSString *> *parts = uid.length ? [self partsOfUSBAudioUID:uid] : nil;
+        if (!parts) continue;
+        BOOL sameStreams = [parts[@"streams"] isEqual:saved[@"streams"]];
+        if (sameStreams && [parts[@"identity"] isEqual:saved[@"identity"]]) [sameIdentity addObject:uid];
+        if (sameStreams && [parts[@"location"] isEqual:saved[@"location"]]) [sameSocket addObject:uid];
+        if ([parts[@"identity"] rangeOfString:@"USB Audio" options:NSCaseInsensitiveSearch].location != NSNotFound) [generic addObject:uid];
+    }
+    for (NSArray<NSString *> *candidates in @[sameIdentity, sameSocket, generic]) {
+        if (candidates.count == 1) return candidates.firstObject;
+        if (candidates.count > 1) { if (ambiguous) *ambiguous = YES; return nil; }
+    }
+    return nil;
 }
 + (BOOL)portLooksLikeRadioCable:(NSString *)path {
     // USB serial adapters carry "usb" in their device name (usbserial, usbmodem, SLAB_USBtoUART,
@@ -125,13 +163,26 @@ static NSArray<NSDictionary<NSString *, NSString *> *> *TX500SystemAudioInputs(v
 
     // The radio's sound device.
     NSString *wantedUID = self.radioAudioUID;
-    NSString *audioName = @"", *audioUID = @"";
-    for (NSDictionary<NSString *, NSString *> *device in (self.audioInputLister ? self.audioInputLister() : @[])) {
-        BOOL match = wantedUID.length ? [device[@"uid"] isEqual:wantedUID] :
+    NSString *audioName = @"", *audioUID = @"", *relocated = @"";
+    BOOL ambiguous = NO;
+    NSArray<NSDictionary<NSString *, NSString *> *> *inputs = self.audioInputLister ? self.audioInputLister() : @[];
+    NSString *resolved = wantedUID.length ? [TX500ConnectionSupervisor deviceUIDMatchingSavedUID:wantedUID inDevices:inputs ambiguous:&ambiguous] : nil;
+    for (NSDictionary<NSString *, NSString *> *device in inputs) {
+        BOOL match = wantedUID.length ? [device[@"uid"] isEqual:resolved] :
             [device[@"name"] rangeOfString:@"USB Audio" options:NSCaseInsensitiveSearch].location != NSNotFound;
         if (match) { audioName = device[@"name"] ?: @""; audioUID = device[@"uid"] ?: @""; break; }
     }
+    if (audioUID.length && wantedUID.length && ![audioUID isEqual:wantedUID]) relocated = audioUID;
     self.audioName = audioName; self.audioUID = audioUID;
+    self.relocatedAudioUID = relocated; self.audioAmbiguous = ambiguous;
+    if (audioUID.length) {
+        _audioDiagnosis = @"";
+    } else {
+        NSMutableArray<NSString *> *seen = [NSMutableArray array];
+        for (NSDictionary<NSString *, NSString *> *device in inputs) [seen addObject:[NSString stringWithFormat:@"%@ [%@]", device[@"name"], device[@"uid"]]];
+        _audioDiagnosis = [NSString stringWithFormat:@" Looking for %@. Connected inputs: %@.", wantedUID.length ? wantedUID : @"a USB sound device",
+                           seen.count ? [seen componentsJoinedByString:@"; "] : @"none"];
+    }
     self.audioPresent = audioName.length > 0;
 
     // The radio itself.
@@ -175,13 +226,18 @@ static NSArray<NSDictionary<NSString *, NSString *> *> *TX500SystemAudioInputs(v
     BOOL changed;
     NSString *logLine = nil;
     @synchronized (self) {
-        changed = ![summary isEqual:_lastSummary] || ![advice isEqual:_lastAdvice];
-        _lastSummary = summary; _lastAdvice = advice;
+        // A sound device found in another socket changes nothing the operator reads, but the app
+        // has to hear about it to update the station profile.
+        NSString *shown = [summary stringByAppendingFormat:@"|%@", self.relocatedAudioUID ?: @""];
+        changed = ![shown isEqual:_lastSummary] || ![advice isEqual:_lastAdvice];
+        _lastSummary = shown; _lastAdvice = advice;
         // The log gets a line when the situation changes, not on every retune.
-        NSString *situation = [NSString stringWithFormat:@"%ld/%d/%@", (long)self.state, self.audioPresent ? 1 : 0, advice];
+        NSString *situation = [NSString stringWithFormat:@"%ld/%d/%@/%@", (long)self.state, self.audioPresent ? 1 : 0, advice, _audioDiagnosis];
         if (![situation isEqual:_lastLogged]) {
             _lastLogged = situation;
             logLine = advice.length ? [NSString stringWithFormat:@"Station: %@. %@", summary, advice] : [NSString stringWithFormat:@"Station: %@.", summary];
+            // With the sound device missing, say exactly what was looked for and what is there.
+            if (self.state == TX500LinkConnected && _audioDiagnosis.length) logLine = [logLine stringByAppendingString:_audioDiagnosis];
         }
     }
     void (^stateChanged)(void) = self.stateChanged;
@@ -206,7 +262,7 @@ static NSArray<NSDictionary<NSString *, NSString *> *> *TX500SystemAudioInputs(v
         case TX500LinkNotAnswering: return @"Cable found, radio not answering";
         case TX500LinkConnected: break;
     }
-    if (!self.audioPresent) return @"Radio connected, audio missing";
+    if (!self.audioPresent) return self.audioAmbiguous ? @"Radio connected, choose its audio" : @"Radio connected, audio missing";
     uint64_t hz = self.frequencyHz;
     NSString *mode = [TX500ConnectionSupervisor nameForMode:self.mode];
     if (!hz) return @"Radio connected";
@@ -227,6 +283,8 @@ static NSArray<NSDictionary<NSString *, NSString *> *> *TX500SystemAudioInputs(v
             return [NSString stringWithFormat:@"Switch the radio on and set its CAT protocol menu to LAB599 at 9600 baud. Close other programs that use %@.", selected.lastPathComponent];
         case TX500LinkConnected: break;
     }
-    return self.audioPresent ? @"" : @"The radio's sound device is not present. Unplug and replug the USB audio cable; if it still does not appear, try another USB port.";
+    if (self.audioPresent) return @"";
+    if (self.audioAmbiguous) return @"More than one connected sound device looks like the radio's. Choose the radio's input in the station profile on the Station page.";
+    return @"The radio's sound device is not present. Unplug and replug the USB audio cable; if it still does not appear, try another USB port.";
 }
 @end

@@ -4,6 +4,8 @@ NS_ASSUME_NONNULL_BEGIN
 // "Station Check": one line per thing the station needs, each with what was found and, when it
 // is not right, what to do. The findings are worked out from plain inputs so they can be tested
 // without a radio; the window only displays them. Nothing here transmits or changes a setting.
+// While the window is open it listens to the radio's sound device through the shared audio
+// input, so the audio line is a live reading.
 
 typedef NS_ENUM(NSInteger, TX500CheckStatus) {
     TX500CheckOK = 0,
@@ -21,9 +23,9 @@ typedef NS_ENUM(NSInteger, TX500CheckStatus) {
 @property (nonatomic) BOOL audioPresent;
 // macOS microphone permission: 0 not asked, 1 restricted, 2 denied, 3 granted, -1 unknown.
 @property (nonatomic) NSInteger microphoneStatus;
-// One-second listen to the radio's sound device; nil until it has been run.
+// Live level of the radio's sound device while the check window listens; nil when not listening yet.
 @property (nonatomic, strong, nullable) NSNumber *audioLevelDb;
-@property (nonatomic, copy, nullable) NSString *audioProbeError;
+@property (nonatomic, copy, nullable) NSString *audioProbeError;   // why no level can be given
 // The FT8 clock: 0 untrusted, 1 holdover, 2 radio, 3 network.
 @property (nonatomic) NSInteger timeTrust;
 @property (nonatomic) double timeOffsetSeconds, timeUncertaintySeconds;
@@ -47,12 +49,6 @@ typedef NS_ENUM(NSInteger, TX500CheckStatus) {
 + (NSInteger)microphoneStatus;   // as TX500StationCheckInputs.microphoneStatus
 @end
 
-// Listens to one input device for a moment and reports its level. Needs microphone permission.
-@interface TX500AudioLevelProbe : NSObject
-+ (void)measureDeviceUID:(NSString *)uid duration:(NSTimeInterval)seconds
-              completion:(void (^)(NSNumber * _Nullable levelDb, NSString * _Nullable error))completion; // main queue
-+ (double)levelDbForSumOfSquares:(double)sum sampleCount:(uint64_t)count; // 16-bit samples; -120 for none or silence
-@end
 
 @interface TX500StationCheckWindowController : NSWindowController
 @property (nonatomic, copy, nullable) TX500StationCheckInputs * (^inputsProvider)(void);

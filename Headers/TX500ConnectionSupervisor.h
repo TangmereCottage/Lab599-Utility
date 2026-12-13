@@ -31,6 +31,12 @@ typedef NS_ENUM(NSInteger, TX500LinkState) {
 @property (atomic, readonly) BOOL audioPresent;
 @property (atomic, readonly, copy) NSString *audioName;        // "" when absent
 @property (atomic, readonly, copy) NSString *audioUID;         // "" when absent
+// The radio's sound device is identified by an ID that contains its USB location, so the same
+// interface in another socket looks like a different device. When the saved device is absent
+// and exactly one connected device differs from it only by location, that one is used, and its
+// ID is given here so the app can update the station profile ("" otherwise).
+@property (atomic, readonly, copy) NSString *relocatedAudioUID;
+@property (atomic, readonly) BOOL audioAmbiguous;              // several such devices: the operator must choose
 @property (atomic, readonly, copy) NSArray<NSString *> *ports; // as last seen
 @property (nonatomic, readonly) BOOL ready;                    // radio answering and its audio device present
 @property (nonatomic, readonly, copy) NSString *summary;       // a few words for the status pill
@@ -50,6 +56,12 @@ typedef NS_ENUM(NSInteger, TX500LinkState) {
 @property (atomic, copy) NSArray<NSDictionary<NSString *, NSString *> *> *(^audioInputLister)(void); // @{@"name", @"uid"}
 
 + (NSArray<NSString *> *)systemSerialPorts;
++ (NSArray<NSDictionary<NSString *, NSString *> *> *)systemAudioDevicesWithInput:(BOOL)input;   // @{@"name", @"uid"}
+// The connected device a saved ID refers to: the same ID when present, else the single device
+// that matches it in everything but the USB location. Nil when none, or when several match.
++ (nullable NSString *)deviceUIDMatchingSavedUID:(nullable NSString *)savedUID
+                                       inDevices:(NSArray<NSDictionary<NSString *, NSString *> *> *)devices
+                                       ambiguous:(BOOL * _Nullable)ambiguous;
 + (BOOL)portLooksLikeRadioCable:(NSString *)path;
 + (NSString *)nameForMode:(NSInteger)mode;
 @end

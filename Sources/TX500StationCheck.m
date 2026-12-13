@@ -1,6 +1,6 @@
 #import "TX500StationCheck.h"
+#import "TX500RadioAudioInput.h"
 #import "TX500AudioInputPrivacy.h"
-#import <AudioToolbox/AudioToolbox.h>
 
 static NSString *const kStationCheckAtLaunchKey = @"TX500_StationCheckAtLaunch";
 
@@ -64,9 +64,9 @@ static NSString *const kStationCheckAtLaunchKey = @"TX500_StationCheckAtLaunch";
     for (TX500StationCheckItem *item in items) item.connection = YES; // cable, radio, sound device, permission
 
     if (input.audioProbeError.length) {
-        [items addObject:[self item:@"Audio from the radio" status:TX500CheckProblem detail:input.audioProbeError fix:@"Check the sound device above and the microphone permission, then press Check Audio again."]];
+        [items addObject:[self item:@"Audio from the radio" status:TX500CheckProblem detail:input.audioProbeError fix:@"Check the sound device and the microphone permission above. Listening resumes by itself once they are right."]];
     } else if (!input.audioLevelDb) {
-        [items addObject:[self item:@"Audio from the radio" status:TX500CheckNotChecked detail:@"Press Check Audio to listen for one second" fix:@""]];
+        [items addObject:[self item:@"Audio from the radio" status:TX500CheckNotChecked detail:@"Listening…" fix:@""]];
     } else {
         double level = input.audioLevelDb.doubleValue;
         NSString *reading = [NSString stringWithFormat:@"%.0f dB", level];
@@ -122,78 +122,16 @@ static NSString *const kStationCheckAtLaunchKey = @"TX500_StationCheckAtLaunch";
 }
 @end
 
-#pragma mark - Audio level probe
-
-typedef struct { double sum; uint64_t count; } TX500ProbeTotals;
-
-static void TX500ProbeInput(void *userData, AudioQueueRef queue, AudioQueueBufferRef buffer, const AudioTimeStamp *startTime,
-                            UInt32 packetCount, const AudioStreamPacketDescription *packets) {
-    (void)startTime; (void)packetCount; (void)packets;
-    TX500ProbeTotals *totals = userData;
-    const SInt16 *samples = buffer->mAudioData;
-    UInt32 count = buffer->mAudioDataByteSize / (UInt32)sizeof(SInt16);
-    double sum = 0;
-    for (UInt32 i = 0; i < count; i++) { double v = samples[i]; sum += v * v; }
-    totals->sum += sum; totals->count += count;
-    AudioQueueEnqueueBuffer(queue, buffer, 0, NULL); // fails harmlessly once the queue is stopping
-}
-
-@implementation TX500AudioLevelProbe
-+ (double)levelDbForSumOfSquares:(double)sum sampleCount:(uint64_t)count {
-    if (!count || sum <= 0) return -120.0;
-    double rms = sqrt(sum / (double)count) / 32768.0;
-    return MAX(-120.0, 20.0 * log10(rms));
-}
-+ (void)measureDeviceUID:(NSString *)uid duration:(NSTimeInterval)seconds
-              completion:(void (^)(NSNumber *, NSString *))completion {
-    void (^finish)(NSNumber *, NSString *) = ^(NSNumber *level, NSString *error) {
-        dispatch_async(dispatch_get_main_queue(), ^{ completion(level, error); });
-    };
-    if (!uid.length) { finish(nil, @"The radio's sound device is not present"); return; }
-    AudioStreamBasicDescription format = {0};
-    format.mSampleRate = 48000; format.mFormatID = kAudioFormatLinearPCM;
-    format.mFormatFlags = kLinearPCMFormatFlagIsSignedInteger | kLinearPCMFormatFlagIsPacked;
-    format.mBitsPerChannel = 16; format.mChannelsPerFrame = 1; format.mBytesPerFrame = 2; format.mBytesPerPacket = 2; format.mFramesPerPacket = 1;
-    TX500ProbeTotals *totals = calloc(1, sizeof(TX500ProbeTotals));
-    AudioQueueRef queue = NULL;
-    OSStatus status = AudioQueueNewInput(&format, TX500ProbeInput, totals, NULL, NULL, 0, &queue);
-    if (status == noErr) {
-        CFStringRef device = (__bridge CFStringRef)uid;
-        status = AudioQueueSetProperty(queue, kAudioQueueProperty_CurrentDevice, &device, sizeof(device));
-    }
-    for (int i = 0; status == noErr && i < 3; i++) {
-        AudioQueueBufferRef buffer = NULL;
-        status = AudioQueueAllocateBuffer(queue, 9600, &buffer); // a tenth of a second each
-        if (status == noErr) status = AudioQueueEnqueueBuffer(queue, buffer, 0, NULL);
-    }
-    if (status == noErr) status = AudioQueueStart(queue, NULL);
-    if (status != noErr) {
-        if (queue) AudioQueueDispose(queue, true);
-        free(totals);
-        finish(nil, [NSString stringWithFormat:@"The sound device could not be opened (%@)", TX500AudioStatusDescription(status)]);
-        return;
-    }
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(MAX(0.2, seconds) * NSEC_PER_SEC)), dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        AudioQueueStop(queue, true);     // returns after the last callback
-        AudioQueueDispose(queue, true);
-        double level = [self levelDbForSumOfSquares:totals->sum sampleCount:totals->count];
-        BOOL heardNothing = totals->count == 0;
-        free(totals);
-        if (heardNothing) finish(nil, @"The sound device delivered no audio at all");
-        else finish(@(level), nil);
-    });
-}
-@end
-
 #pragma mark - Window
 
 @implementation TX500StationCheckWindowController {
     NSStackView *_rows;
     NSTextField *_headline;
-    NSButton *_audioButton, *_launchCheckbox;
-    NSNumber *_audioLevel;
-    NSString *_audioError;
-    BOOL _probing;
+    NSButton *_launchCheckbox;
+    TX500RadioAudioSubscription *_listening;
+    NSString *_listeningUID, *_listenError;
+    NSTimer *_liveTimer;
+    NSString *_shownSignature;
 }
 - (instancetype)init {
     NSWindow *window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 600, 520)
@@ -214,13 +152,11 @@ static void TX500ProbeInput(void *userData, AudioQueueRef queue, AudioQueueBuffe
         _rows.spacing = 12;
 
         NSButton *again = [NSButton buttonWithTitle:@"Check Again" target:self action:@selector(checkAgain:)];
-        _audioButton = [NSButton buttonWithTitle:@"Check Audio" target:self action:@selector(checkAudio:)];
-        _audioButton.toolTip = @"Listens to the radio's sound device for one second and reports the level. Nothing is recorded or sent.";
         _launchCheckbox = [NSButton checkboxWithTitle:@"Open this window at launch when something is wrong" target:self action:@selector(launchChoiceChanged:)];
         _launchCheckbox.state = self.opensAtLaunchWhenNeeded ? NSControlStateValueOn : NSControlStateValueOff;
         NSView *spacer = [NSView new];
         [spacer setContentHuggingPriority:1 forOrientation:NSLayoutConstraintOrientationHorizontal];
-        NSStackView *buttons = [NSStackView stackViewWithViews:@[_launchCheckbox, spacer, _audioButton, again]];
+        NSStackView *buttons = [NSStackView stackViewWithViews:@[_launchCheckbox, spacer, again]];
         buttons.orientation = NSUserInterfaceLayoutOrientationHorizontal;
         buttons.spacing = 10;
 
@@ -244,9 +180,43 @@ static void TX500ProbeInput(void *userData, AudioQueueRef queue, AudioQueueBuffe
             [buttons.trailingAnchor constraintEqualToAnchor:content.trailingAnchor constant:-20],
             [buttons.bottomAnchor constraintEqualToAnchor:content.bottomAnchor constant:-16]]];
         window.contentView = content;
+        [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(checkWindowWillClose:) name:NSWindowWillCloseNotification object:window];
     }
     return self;
 }
+- (void)dealloc {
+    [NSNotificationCenter.defaultCenter removeObserver:self];
+    [_liveTimer invalidate];
+    if (_listening) [TX500RadioAudioInput.sharedInput unsubscribe:_listening];
+}
+
+#pragma mark Live audio
+
+// Listens only while the window is open. Nothing is recorded: the samples are measured for
+// their level by the shared input and otherwise dropped.
+- (void)updateListening {
+    NSString *uid = self.window.visible && self.radioAudioUIDProvider ? self.radioAudioUIDProvider() : nil;
+    TX500RadioAudioInput *audio = TX500RadioAudioInput.sharedInput;
+    if (_listening && ![_listeningUID isEqual:uid ?: @""]) {
+        [audio unsubscribe:_listening];
+        _listening = nil; _listeningUID = nil;
+    }
+    if (!uid.length) { _listenError = self.window.visible ? @"The radio's sound device is not present" : nil; return; }
+    if (_listening) { _listenError = nil; return; }
+    // An undecided microphone permission is asked for by this call; the next pass picks up the answer.
+    NSError *failure = nil;
+    _listening = [audio subscribeToDeviceUID:uid sampleRate:48000 framesPerBuffer:4800
+                                     handler:^(const float *samples, UInt32 count, const AudioTimeStamp *timestamp) { (void)samples; (void)count; (void)timestamp; }
+                                       error:&failure];
+    _listeningUID = _listening ? [uid copy] : nil;
+    _listenError = _listening ? nil : (failure.localizedDescription ?: @"The sound device could not be opened");
+}
+- (void)stopListening {
+    [_liveTimer invalidate]; _liveTimer = nil;
+    if (_listening) [TX500RadioAudioInput.sharedInput unsubscribe:_listening];
+    _listening = nil; _listeningUID = nil; _listenError = nil;
+}
+- (void)checkWindowWillClose:(NSNotification *)notification { (void)notification; [self stopListening]; }
 - (BOOL)opensAtLaunchWhenNeeded {
     NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
     return [defaults objectForKey:kStationCheckAtLaunchKey] ? [defaults boolForKey:kStationCheckAtLaunchKey] : YES;
@@ -294,9 +264,20 @@ static void TX500ProbeInput(void *userData, AudioQueueRef queue, AudioQueueBuffe
 }
 - (void)refresh {
     if (!self.window.visible || !self.inputsProvider) return;
+    [self updateListening];
     TX500StationCheckInputs *inputs = self.inputsProvider();
-    inputs.audioLevelDb = _audioLevel; inputs.audioProbeError = _audioError;
+    TX500RadioAudioStreamStatus *stream = _listening ? [TX500RadioAudioInput.sharedInput statusForDeviceUID:_listeningUID sampleRate:48000] : nil;
+    if (_listenError.length) inputs.audioProbeError = _listenError;
+    else if (stream.audioIsArriving) inputs.audioLevelDb = @(stream.levelDb);
+    else if (stream && stream.state == TX500AudioStreamWaitingForDevice) inputs.audioProbeError = @"The sound device has gone; listening resumes when it returns";
+    else if (stream && stream.state == TX500AudioStreamFailed) inputs.audioProbeError = @"No audio is arriving from the sound device";
+    else if (stream && stream.secondsSinceAudio > 4.0 && stream.detail.length) inputs.audioProbeError = stream.detail;
     NSArray<TX500StationCheckItem *> *items = [TX500StationCheck itemsForInputs:inputs];
+    // The live timer calls this twice a second: rebuild the rows only when something changed.
+    NSMutableString *signature = [NSMutableString string];
+    for (TX500StationCheckItem *item in items) [signature appendFormat:@"%ld|%@|%@\n", (long)item.status, item.detail, item.fix];
+    if ([signature isEqualToString:_shownSignature ?: @""]) return;
+    _shownSignature = [signature copy];
     for (NSView *old in [_rows.arrangedSubviews copy]) { [_rows removeArrangedSubview:old]; [old removeFromSuperview]; }
     NSUInteger problems = 0, advisories = 0;
     for (TX500StationCheckItem *item in items) {
@@ -308,31 +289,15 @@ static void TX500ProbeInput(void *userData, AudioQueueRef queue, AudioQueueBuffe
     }
     _headline.stringValue = problems ? [NSString stringWithFormat:@"%lu thing%@ to fix before the station will work", (unsigned long)problems, problems == 1 ? @"" : @"s"] :
         advisories ? @"The station works. A few things are worth knowing." : @"The station is ready.";
-    _audioButton.enabled = !_probing;
-    _audioButton.title = _probing ? @"Listening…" : @"Check Audio";
 }
 - (void)showCheck {
     [self.window makeKeyAndOrderFront:nil];
+    _shownSignature = nil;
     [self refresh];
+    if (!_liveTimer) {
+        __weak typeof(self) weakSelf = self;
+        _liveTimer = [NSTimer scheduledTimerWithTimeInterval:0.5 repeats:YES block:^(NSTimer *timer) { (void)timer; [weakSelf refresh]; }];
+    }
 }
-- (void)checkAgain:(id)sender { (void)sender; [self refresh]; }
-- (void)checkAudio:(id)sender {
-    (void)sender;
-    if (_probing) return;
-    __weak typeof(self) weakSelf = self;
-    // An undecided permission is asked for first; the listen then runs with the answer.
-    if (TX500RequestMicrophoneAccessIfUndecided(^(BOOL granted) { (void)granted; [weakSelf runAudioProbe]; })) return;
-    [self runAudioProbe];
-}
-- (void)runAudioProbe {
-    NSString *uid = self.radioAudioUIDProvider ? self.radioAudioUIDProvider() : nil;
-    _probing = YES; _audioLevel = nil; _audioError = nil;
-    [self refresh];
-    __weak typeof(self) weakSelf = self;
-    [TX500AudioLevelProbe measureDeviceUID:uid ?: @"" duration:1.0 completion:^(NSNumber *level, NSString *error) {
-        typeof(self) self = weakSelf; if (!self) return;
-        self->_probing = NO; self->_audioLevel = level; self->_audioError = error;
-        [self refresh];
-    }];
-}
+- (void)checkAgain:(id)sender { (void)sender; _shownSignature = nil; [self refresh]; }
 @end

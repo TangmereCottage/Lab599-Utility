@@ -72,9 +72,6 @@ int main(void) {
         items = [TX500StationCheck itemsForInputs:input];
         Check(items.count == 9 && Row(items, @"VARA modem (Winlink)").status == TX500CheckAdvisory && Row(items, @"Mail program (Winlink)").status == TX500CheckOK, @"The Winlink helpers get their own lines, never as faults");
 
-        Check(fabs([TX500AudioLevelProbe levelDbForSumOfSquares:32768.0 * 32768.0 * 100 sampleCount:100]) < 1e-9, @"Full scale is 0 dB");
-        Check(fabs([TX500AudioLevelProbe levelDbForSumOfSquares:3276.8 * 3276.8 * 100 sampleCount:100] + 20.0) < 1e-6, @"A tenth of full scale is -20 dB");
-        Check([TX500AudioLevelProbe levelDbForSumOfSquares:0 sampleCount:100] == -120.0 && [TX500AudioLevelProbe levelDbForSumOfSquares:5 sampleCount:0] == -120.0, @"Silence and no samples read as -120 dB");
 
         printf("PASS: station check (%lu checks)\n", (unsigned long)checks);
     }
