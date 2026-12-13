@@ -14,7 +14,7 @@
 @end
 @implementation SelectionDecoder
 - (NSArray *)availableAudioInputDevices {
-    return @[@{@"uid": TX500CWSystemAudioDeviceUID, @"displayName": @"System Audio (Direct)"},
+    return @[@{@"uid": @"test-mic", @"displayName": @"Test microphone"},
              @{@"uid": @"test-usb", @"displayName": @"Test USB input"}];
 }
 - (BOOL)isListening { return self.testListening; }
@@ -39,13 +39,19 @@ int main(void) {
         [NSApplication sharedApplication];
         NSString *key = @"TX500_CW_InputDeviceUID";
         [NSUserDefaults.standardUserDefaults removeObjectForKey:key];
+        // A selection of the removed "System Audio (Direct)" input saved by an earlier version is dropped.
+        [NSUserDefaults.standardUserDefaults setObject:@"cw-system-audio" forKey:key];
+        TX500CWStationController *migrated = [TX500CWStationController new];
+        Check([NSUserDefaults.standardUserDefaults stringForKey:key] == nil, @"A saved System Audio selection is removed");
+        Check(![migrated.decoder.selectedAudioDeviceUID isEqual:@"cw-system-audio"], @"The decoder never selects the removed input");
+        [migrated applyStationInputDeviceUID:@"test-usb"];
+        Check([migrated.decoder.selectedAudioDeviceUID isEqual:@"test-usb"], @"After the removal the station's radio input applies");
         TX500CWStationController *c = [TX500CWStationController new];
-        if (@available(macOS 14.2, *)) {
-            Check([c.decoder.selectedAudioDeviceUID isEqual:TX500CWSystemAudioDeviceUID], @"System Audio is the initial CW input");
-        }
+        for (NSDictionary *device in c.decoder.availableAudioInputDevices)
+            Check(![device[@"uid"] isEqual:@"cw-system-audio"], @"The decoder offers no system-audio input");
         NSString *initial = c.decoder.selectedAudioDeviceUID;
         [c applyStationInputDeviceUID:@""];
-        Check([c.decoder.selectedAudioDeviceUID isEqual:initial], @"Empty station profile cannot erase the CW default");
+        Check(c.decoder.selectedAudioDeviceUID == initial || [c.decoder.selectedAudioDeviceUID isEqual:initial], @"Empty station profile cannot erase the CW default");
         [c applyStationInputDeviceUID:@"test-usb"];
         Check([c.decoder.selectedAudioDeviceUID isEqual:@"test-usb"], @"A configured station supplies an initial default");
 
@@ -53,21 +59,21 @@ int main(void) {
         decoder.selectedAudioDeviceUID = @"test-usb";
         [c setValue:decoder forKey:@"decoder"];
         [c updateAudioDeviceMenu];
-        NSMenuItem *system = Item(c, TX500CWSystemAudioDeviceUID);
-        Check(system != nil, @"System Audio menu entry exists");
+        NSMenuItem *system = Item(c, @"test-mic");
+        Check(system != nil, @"The second input has a menu entry");
         Check([NSApp sendAction:system.action to:system.target from:system], @"Native menu item action dispatch succeeds");
-        Check([decoder.selectedAudioDeviceUID isEqual:TX500CWSystemAudioDeviceUID], @"Menu item selects the direct system audio route");
+        Check([decoder.selectedAudioDeviceUID isEqual:@"test-mic"], @"Menu item selects that input");
         Check([Popup(c).selectedItem.representedObject isEqual:decoder.selectedAudioDeviceUID], @"Visible selection matches decoder route");
         Check(decoder.starts == 0 && decoder.stops == 1, @"Idle selection cancels pending capture without starting capture");
         Check(decoder.preserveDeviceSelection, @"Selection remains explicit across device refresh");
         [c applyStationInputDeviceUID:@"test-usb"];
         [c applyStationInputDeviceUID:@""];
-        Check([decoder.selectedAudioDeviceUID isEqual:TX500CWSystemAudioDeviceUID], @"Station changes cannot overwrite a local CW selection");
-        Check([[NSUserDefaults.standardUserDefaults stringForKey:key] isEqual:TX500CWSystemAudioDeviceUID], @"Selection is persisted");
+        Check([decoder.selectedAudioDeviceUID isEqual:@"test-mic"], @"Station changes cannot overwrite a local CW selection");
+        Check([[NSUserDefaults.standardUserDefaults stringForKey:key] isEqual:@"test-mic"], @"Selection is persisted");
         TX500CWStationController *reopened = [TX500CWStationController new];
-        Check([reopened.decoder.selectedAudioDeviceUID isEqual:TX500CWSystemAudioDeviceUID], @"Recreated controller restores System Audio");
+        Check([reopened.decoder.selectedAudioDeviceUID isEqual:@"test-mic"], @"Recreated controller restores the saved input");
         [reopened applyStationInputDeviceUID:@"another-profile"];
-        Check([reopened.decoder.selectedAudioDeviceUID isEqual:TX500CWSystemAudioDeviceUID], @"Restored selection still overrides profiles");
+        Check([reopened.decoder.selectedAudioDeviceUID isEqual:@"test-mic"], @"Restored selection still overrides profiles");
 
         decoder.testListening = YES;
         [Popup(c) selectItem:Item(c, @"test-usb")];
@@ -77,7 +83,7 @@ int main(void) {
         [c audioDeviceChanged:Popup(c)];
         Check(decoder.starts == 1 && decoder.stops == 2, @"Reselecting current input does not interrupt audio");
         decoder.isSimulationActive = YES;
-        [c audioDeviceChanged:Item(c, TX500CWSystemAudioDeviceUID)];
+        [c audioDeviceChanged:Item(c, @"test-mic")];
         Check(decoder.starts == 1 && decoder.stops == 2, @"Practice selection does not start real capture");
         decoder.isSimulationActive = NO;
         decoder.testListening = NO;

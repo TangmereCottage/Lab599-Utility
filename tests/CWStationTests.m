@@ -152,7 +152,7 @@ int main(int argc, const char * argv[]) {
         ea3Gate.onRawAudioSamples=^(const float *samples,int count){(void)samples;(void)count;ea3AudioBuffers++;};
         float ea3Silence[128]={0}; ea3Gate.suppressDecodingForLocalTX=YES;
         [ea3Gate processRawAudioSamples:ea3Silence count:128];
-        AssertTrue(!ea3AudioBuffers,@"Local TX buffers cannot reach the System Audio decoder");
+        AssertTrue(!ea3AudioBuffers,@"A decoder told to ignore local TX takes no buffers");
         ea3Gate.suppressDecodingForLocalTX=NO; [ea3Gate processRawAudioSamples:ea3Silence count:128];
         AssertTrue(ea3AudioBuffers==1,@"Receive decoding resumes after local TX");
 
@@ -492,7 +492,7 @@ int main(int argc, const char * argv[]) {
         NSArray<NSDictionary<NSString *, NSString *> *> *routeInputs = @[
             @{@"uid": headsetIn, @"name": @"Acme Headset", @"isPreferredUSBAudio": @"NO"},
             @{@"uid": radioIn, @"name": @"USB Audio", @"isPreferredUSBAudio": @"YES"},
-            @{@"uid": TX500CWSystemAudioDeviceUID, @"name": @"System Audio", @"isPreferredUSBAudio": @"NO"}];
+            @{@"uid": @"BuiltInMicrophoneDevice", @"name": @"MacBook Pro Microphone", @"isPreferredUSBAudio": @"NO"}];
         TX500AudioDeviceItem *headsetOutItem = [TX500AudioDeviceItem new]; headsetOutItem.uid = headsetOut; headsetOutItem.name = @"Acme Headset";
         TX500AudioDeviceItem *radioOutItem = [TX500AudioDeviceItem new]; radioOutItem.uid = radioOut; radioOutItem.name = @"USB Audio";
         TX500AudioDeviceItem *secondRadioOutItem = [TX500AudioDeviceItem new];
@@ -505,8 +505,8 @@ int main(int argc, const char * argv[]) {
         AssertTrue([TX500CWStationController pairedRadioOutputUIDForInputUID:radioIn inputDevices:routeInputs
                                                                outputDevices:@[headsetOutItem, radioOutItem, secondRadioOutItem]] == nil,
                    @"an ambiguous pair is no pair");
-        AssertTrue([TX500CWStationController pairedRadioOutputUIDForInputUID:TX500CWSystemAudioDeviceUID inputDevices:routeInputs outputDevices:routeOutputs] == nil,
-                   @"System Audio has no radio output");
+        AssertTrue([TX500CWStationController pairedRadioOutputUIDForInputUID:@"BuiltInMicrophoneDevice" inputDevices:routeInputs outputDevices:routeOutputs] == nil,
+                   @"the built-in microphone has no radio output");
         AssertTrue([TX500CWStationController pairedRadioOutputUIDForInputUID:@"AppleUSBAudioEngine:TTGK Technology:USB Audio:0009:2"
                                                                 inputDevices:routeInputs outputDevices:routeOutputs] == nil,
                    @"an input absent from the list has no radio output");

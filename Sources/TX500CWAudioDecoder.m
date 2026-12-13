@@ -9,10 +9,6 @@
 #import <math.h>
 #import <CoreAudio/CoreAudio.h>
 #import <AudioToolbox/AudioToolbox.h>
-#import <CoreAudio/CATapDescription.h>
-#import <CoreAudio/AudioHardwareTapping.h>
-
-NSString * const TX500CWSystemAudioDeviceUID = @"cw-system-audio";
 
 @implementation TX500CWSpectrumBin
 @end
@@ -147,15 +143,7 @@ static inline NSString *ExtractCallsignFromText(NSString *text) {
     double _precedingSpaceDuration, _markBias;
     NSMutableArray<NSDictionary *> *_timingRuns;
     NSMutableArray<NSNumber *> *_characterMarks;
-    AudioObjectID _systemTap;
-    AudioObjectID _systemAggregate;
-    AudioDeviceIOProcID _systemIOProc;
-    dispatch_queue_t _systemAudioQueue;
-    AVAudioFormat *_systemAudioFormat;
-    BOOL _systemFormatListenerInstalled;
     NSUInteger _listeningRequest;
-    uint64_t _systemReceivedFrames;
-    NSUInteger _systemReceivedBuffers;
 
 }
 
@@ -451,11 +439,6 @@ static OSStatus CWAudioHardwareDevicesListener(AudioObjectID inObjectID,
         }];
     }
 
-    if (@available(macOS 14.2, *)) {
-        [devices addObject:@{@"name": @"System Audio", @"displayName": @"System Audio (Direct)",
-                             @"uid": TX500CWSystemAudioDeviceUID,
-                             @"isPreferredUSBAudio": @"NO", @"isUSB": @"NO", @"isVirtual": @"YES"}];
-    }
     @synchronized (self.internalAudioDevices) {
         [self.internalAudioDevices setArray:devices];
     }
@@ -510,136 +493,11 @@ static void CWDecoderAudioInputCallback(void *inUserData,
     }
 }
 
-#pragma mark - Direct System Audio (macOS 14.2+)
+#pragma mark - Audio errors
 
 - (void)reportAudioError:(NSString *)message {
     self.isAudioAvailable = NO;
     if (self.onAudioError) self.onAudioError(message);
-}
-
-static OSStatus CWSystemAudioFormatChanged(AudioObjectID object, UInt32 count,
-                                           const AudioObjectPropertyAddress *addresses, void *context) {
-    (void)count; (void)addresses;
-    TX500CWAudioDecoder *decoder = (__bridge TX500CWAudioDecoder *)context;
-    __weak TX500CWAudioDecoder *weakDecoder = decoder;
-    dispatch_async(dispatch_get_main_queue(), ^{
-        TX500CWAudioDecoder *strongDecoder = weakDecoder;
-        if (strongDecoder && strongDecoder->_systemTap == object) {
-            [strongDecoder stopListening];
-            [strongDecoder reportAudioError:@"The system audio format changed. Press START DECODER to reconnect."];
-        }
-    });
-    return noErr;
-}
-
-- (void)consumeSystemAudio:(const AudioBufferList *)input format:(AVAudioFormat *)format {
-    if (!input || !input->mNumberBuffers || !format) return;
-    // The HAL owns these samples. Consume synchronously; never retain its buffer.
-    for (UInt32 i = 0; i < input->mNumberBuffers; i++)
-        if (!input->mBuffers[i].mData || !input->mBuffers[i].mDataByteSize) return;
-    AVAudioPCMBuffer *pcm = [[AVAudioPCMBuffer alloc] initWithPCMFormat:format
-                                                    bufferListNoCopy:input deallocator:nil];
-    if (pcm) {
-        @synchronized (self) {
-            _systemReceivedFrames += pcm.frameLength;
-            _systemReceivedBuffers++;
-            [self processAudioBuffer:pcm];
-        }
-    }
-}
-
-- (void)stopSystemAudio {
-    // Do not hold the DSP lock while stopping: CoreAudio waits for callbacks.
-    if (@available(macOS 14.2, *)) {
-        if (_systemTap && _systemFormatListenerInstalled) {
-            AudioObjectPropertyAddress address = {kAudioTapPropertyFormat, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
-            AudioObjectRemovePropertyListener(_systemTap, &address, CWSystemAudioFormatChanged, (__bridge void *)self);
-            _systemFormatListenerInstalled = NO;
-        }
-        if (_systemAggregate && _systemIOProc) {
-            AudioDeviceStop(_systemAggregate, _systemIOProc);
-            AudioDeviceDestroyIOProcID(_systemAggregate, _systemIOProc);
-        }
-        _systemIOProc = NULL;
-        if (_systemAggregate) AudioHardwareDestroyAggregateDevice(_systemAggregate);
-        _systemAggregate = kAudioObjectUnknown;
-        if (_systemTap) AudioHardwareDestroyProcessTap(_systemTap);
-        _systemTap = kAudioObjectUnknown;
-    }
-    _systemAudioFormat = nil;
-    _systemAudioQueue = nil;
-}
-
-- (void)startSystemAudio {
-    if (@available(macOS 14.2, *)) {
-        [self stopSystemAudio];
-        _systemReceivedFrames = _systemReceivedBuffers = 0;
-        CATapDescription *description = [[CATapDescription alloc] initStereoGlobalTapButExcludeProcesses:@[]];
-        description.name = @"Lab599 CW System Audio";
-        description.privateTap = YES;
-        description.muteBehavior = CATapUnmuted; // Preserve normal speaker/headphone playback.
-        OSStatus status = AudioHardwareCreateProcessTap(description, &_systemTap);
-        if (status == noErr && _systemTap) {
-            AudioStreamBasicDescription asbd = {0};
-            UInt32 size = sizeof(asbd);
-            AudioObjectPropertyAddress address = {kAudioTapPropertyFormat, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
-            status = AudioObjectGetPropertyData(_systemTap, &address, 0, NULL, &size, &asbd);
-            if (status == noErr) {
-                _systemAudioFormat = [[AVAudioFormat alloc] initWithStreamDescription:&asbd];
-                if (_systemAudioFormat.commonFormat != AVAudioPCMFormatFloat32 ||
-                    asbd.mSampleRate < 8000 || asbd.mSampleRate > 192000)
-                    status = kAudioFormatUnsupportedDataFormatError;
-            }
-            if (status == noErr) {
-                // A tap-only aggregate has no microphone streams and never becomes
-                // the system default device. No virtual audio driver is installed.
-                NSDictionary *settings = @{
-                    @kAudioAggregateDeviceNameKey: @"Lab599 CW System Audio",
-                    @kAudioAggregateDeviceUIDKey: [@"ir.factoreal.cw.capture." stringByAppendingString:NSUUID.UUID.UUIDString],
-                    @kAudioAggregateDeviceIsPrivateKey: @YES,
-                    @kAudioAggregateDeviceTapAutoStartKey: @YES,
-                    @kAudioAggregateDeviceTapListKey: @[@{
-                        @kAudioSubTapUIDKey: description.UUID.UUIDString,
-                        @kAudioSubTapDriftCompensationKey: @YES
-                    }]
-                };
-                status = AudioHardwareCreateAggregateDevice((__bridge CFDictionaryRef)settings, &_systemAggregate);
-                if (status == noErr && _systemAggregate) {
-                    // Match the aggregate clock to the tap format (e.g. 44.1 kHz
-                    // headphones). Interpreting it as 48 kHz shifts pitch and WPM.
-                    Float64 rate = asbd.mSampleRate;
-                    AudioObjectPropertyAddress rateAddress = {kAudioDevicePropertyNominalSampleRate,
-                        kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
-                    status = AudioObjectSetPropertyData(_systemAggregate, &rateAddress, 0, NULL, sizeof(rate), &rate);
-                }
-            }
-            if (status == noErr && _systemAggregate) {
-                _systemAudioQueue = dispatch_queue_create("ir.factoreal.cw.system-audio", DISPATCH_QUEUE_SERIAL);
-                __weak typeof(self) weakSelf = self;
-                AVAudioFormat *format = _systemAudioFormat;
-                status = AudioDeviceCreateIOProcIDWithBlock(&_systemIOProc, _systemAggregate, _systemAudioQueue,
-                    ^(const AudioTimeStamp *now, const AudioBufferList *input, const AudioTimeStamp *inputTime,
-                      AudioBufferList *output, const AudioTimeStamp *outputTime) {
-                        (void)now; (void)inputTime; (void)output; (void)outputTime;
-                        @autoreleasepool { [weakSelf consumeSystemAudio:input format:format]; }
-                    });
-                if (status == noErr) status = AudioDeviceStart(_systemAggregate, _systemIOProc);
-            }
-            if (status == noErr && _systemIOProc) {
-                _systemFormatListenerInstalled = AudioObjectAddPropertyListener(_systemTap, &address,
-                    CWSystemAudioFormatChanged, (__bridge void *)self) == noErr;
-                self.isListening = YES;
-                self.isAudioAvailable = YES;
-                if (self.onListeningStateChanged) self.onListeningStateChanged(YES);
-                return;
-            }
-        }
-        [self stopSystemAudio];
-        [self reportAudioError:[NSString stringWithFormat:
-            @"Cannot start System Audio (error %d). Allow Lab599 Utility in System Settings → Privacy & Security → Screen & System Audio Recording, then try again.", (int)status]];
-    } else {
-        [self reportAudioError:@"Direct System Audio requires macOS 14.2 or later. Select a microphone or virtual audio input on this Mac."];
-    }
 }
 
 #pragma mark - Listening Control
@@ -652,13 +510,6 @@ static OSStatus CWSystemAudioFormatChanged(AudioObjectID object, UInt32 count,
     [self stopSimulation];
     self.isSimulationActive = NO;
 
-    if ([self.selectedAudioDeviceUID isEqualToString:TX500CWSystemAudioDeviceUID]) {
-        [self resetTimingState];
-        [self startSystemAudio];
-        return;
-    }
-
-    // System audio uses its own macOS permission, not microphone permission.
     // Check & request microphone permission on macOS if needed
     if (@available(macOS 10.14, *)) {
         AVAuthorizationStatus authStatus = [AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeAudio];
@@ -708,7 +559,7 @@ static OSStatus CWSystemAudioFormatChanged(AudioObjectID object, UInt32 count,
         OSStatus devErr = AudioQueueSetProperty(queue, kAudioQueueProperty_CurrentDevice, &uid, sizeof(uid));
         if (devErr != noErr) {
             AudioQueueDispose(queue,true);
-            [self reportAudioError:@"The selected audio input is unavailable. Choose a connected input or System Audio (Direct) next to Start Decoder in CW Station."];
+            [self reportAudioError:@"The selected audio input is unavailable. Choose a connected input next to Start Decoder in CW Station."];
             return;
         }
     }
@@ -738,7 +589,6 @@ static OSStatus CWSystemAudioFormatChanged(AudioObjectID object, UInt32 count,
 
 - (void)stopListening {
     ++_listeningRequest; // Cancel a microphone permission callback still in flight.
-    [self stopSystemAudio];
 
     if (self.audioQueue) {
         AudioQueueStop(self.audioQueue, true);
@@ -1577,86 +1427,4 @@ static inline float GoertzelMagnitude(const float *data, int frameCount, double 
     free(buffer);
 }
 
-- (NSDictionary *)systemCaptureDiagnostics {
-    @synchronized (self) {
-        return @{@"buffers": @(_systemReceivedBuffers), @"frames": @(_systemReceivedFrames),
-                 @"sampleRate": @(self.sampleRate), @"centerHz": @(self.centerFrequencyHz),
-                 @"wpm": @(self.estimatedWPM), @"text": self.rawDecodedText ?: @""};
-    }
-}
-
 @end
-
-// Explicit command-line diagnostic; normal application startup never runs this.
-// Playback is a separate process, so the test crosses the real system-audio path.
-int TX500CWRunLiveAudioCheck(NSString *directory, NSString *reportPath) {
-    @autoreleasepool {
-        TX500CWAudioDecoder *decoder = [TX500CWAudioDecoder new];
-        decoder.selectedAudioDeviceUID = TX500CWSystemAudioDeviceUID;
-        decoder.diagnosticPCM = [NSMutableData data];
-        __block NSString *captureError = nil;
-        decoder.onAudioError = ^(NSString *message) { captureError = message; };
-        [decoder startListening];
-        NSArray *names = @[@"3", @"4", @"5", @"6", @"7", @"9"];
-        NSArray *expected = @[@"OXIDE", @"FIELD", @"COLOR", @"RELAY", @"JAMMER", @"COLD"];
-        NSString *selection = NSProcessInfo.processInfo.environment[@"TX500_CW_LIVE_FILES"];
-        if (selection.length) {
-            NSDictionary *reference = [NSDictionary dictionaryWithObjects:expected forKeys:names];
-            NSArray *requested = [selection componentsSeparatedByString:@","];
-            NSMutableArray *subset = [NSMutableArray array], *texts = [NSMutableArray array];
-            for (NSString *name in requested) if (reference[name]) { [subset addObject:name]; [texts addObject:reference[name]]; }
-            names = subset; expected = texts;
-        }
-        NSMutableArray *results = [NSMutableArray array];
-        NSMutableDictionary *report = [NSMutableDictionary dictionary];
-        report[@"version"] = [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"test";
-        int failures = 0;
-        for (NSUInteger i = 0; i < names.count && decoder.isListening; i++) {
-            NSString *path = [directory stringByAppendingPathComponent:[names[i] stringByAppendingPathExtension:@"wav"]];
-            if (![NSFileManager.defaultManager fileExistsAtPath:path])
-                path = [directory stringByAppendingPathComponent:[names[i] stringByAppendingPathExtension:@"m4a"]];
-            NSUInteger startLength = [[decoder systemCaptureDiagnostics][@"text"] length];
-            NSTask *player = [NSTask new];
-            player.executableURL = [NSURL fileURLWithPath:@"/usr/bin/afplay"];
-            player.arguments = @[path];
-            NSError *error = nil;
-            if (![player launchAndReturnError:&error]) { captureError = error.localizedDescription; break; }
-            printf("Playing %s through System Audio...\n", [names[i] UTF8String]); fflush(stdout);
-            NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:65];
-            while (player.isRunning && deadline.timeIntervalSinceNow > 0 && decoder.isListening)
-                [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
-            if (player.isRunning) { [player terminate]; captureError = @"Playback timed out or capture stopped."; break; }
-            if (player.terminationStatus != 0) { captureError = @"afplay failed."; break; }
-            NSDate *tail = [NSDate dateWithTimeIntervalSinceNow:1.0];
-            while (tail.timeIntervalSinceNow > 0)
-                [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
-            NSDictionary *state = [decoder systemCaptureDiagnostics];
-            NSString *text = state[@"text"];
-            NSString *actual = [[text substringFromIndex:MIN(startLength,text.length)]
-                stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-            BOOL passed = [actual isEqualToString:expected[i]];
-            if (!passed) failures++;
-            [results addObject:@{@"file": names[i], @"expected": expected[i], @"actual": actual,
-                                 @"passed": @(passed), @"capture": state}];
-            printf("%s expected [%s] captured [%s] %.1f Hz %.1f WPM\n", passed ? "PASS" : "FAIL",
-                   [expected[i] UTF8String], actual.UTF8String, decoder.centerFrequencyHz, decoder.estimatedWPM); fflush(stdout);
-            report[@"results"] = results;
-            [[NSJSONSerialization dataWithJSONObject:report options:NSJSONWritingPrettyPrinted error:nil]
-                writeToFile:reportPath atomically:YES];
-        }
-        report[@"capture"] = [decoder systemCaptureDiagnostics];
-        [decoder stopListening];
-        report[@"results"] = results;
-        if (captureError) report[@"error"] = captureError;
-        NSString *pcmPath = [reportPath.stringByDeletingPathExtension stringByAppendingPathExtension:@"f32"];
-        [decoder.diagnosticPCM writeToFile:pcmPath atomically:YES];
-        report[@"pcmFile"] = pcmPath;
-        report[@"pcmFormat"] = @"Float32 mono, native sample rate from capture.sampleRate";
-        BOOL passed = !captureError && names.count > 0 && results.count == names.count && failures == 0;
-        report[@"passed"] = @(passed);
-        [[NSJSONSerialization dataWithJSONObject:report options:NSJSONWritingPrettyPrinted error:nil]
-            writeToFile:reportPath atomically:YES];
-        if (captureError) fprintf(stderr,"%s\n",captureError.UTF8String);
-        return passed ? 0 : 1;
-    }
-}

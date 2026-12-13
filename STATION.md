@@ -21,8 +21,7 @@ Profiles can be changed while the station is stopped. Explicit audio device
 IDs are preserved if hardware disappears; a missing configured route blocks
 startup instead of choosing another device. In **CW Station**, choose the input
 next to **Start Decoder**; this choice is saved automatically and takes precedence
-over Station Profiles. **System Audio (Direct)** captures audio playing on the Mac
-on macOS 14.2 or later, subject to macOS recording permission. Station Profiles
+over Station Profiles. Station Profiles
 are not required for CW input selection. Existing settings are migrated from
 saved preferences.
 

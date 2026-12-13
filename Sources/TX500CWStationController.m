@@ -11,6 +11,7 @@
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
 static NSString * const CWInputPreferenceKey = @"TX500_CW_InputDeviceUID";
+static NSString * const CWRemovedSystemAudioUID = @"cw-system-audio";
 
 // The band selector's segments, in order.
 static NSArray<NSString *> *CWBandSelectorNames(void) {
@@ -154,12 +155,15 @@ static NSArray<NSString *> *CWBandSelectorNames(void) {
     if (self) {
         _decoder = [[TX500CWAudioDecoder alloc] init];
         NSString *savedInput = [NSUserDefaults.standardUserDefaults stringForKey:CWInputPreferenceKey];
-        _hasLocalAudioSelection = savedInput.length > 0;
-        if (_hasLocalAudioSelection) {
-            _decoder.selectedAudioDeviceUID = savedInput;
-        } else if (@available(macOS 14.2, *)) {
-            _decoder.selectedAudioDeviceUID = TX500CWSystemAudioDeviceUID;
+        // "System Audio (Direct)", which tapped everything playing on the Mac, has been removed.
+        // A selection of it saved by an earlier version is dropped, so the station's radio
+        // input applies instead.
+        if ([savedInput isEqualToString:CWRemovedSystemAudioUID]) {
+            [NSUserDefaults.standardUserDefaults removeObjectForKey:CWInputPreferenceKey];
+            savedInput = nil;
         }
+        _hasLocalAudioSelection = savedInput.length > 0;
+        if (_hasLocalAudioSelection) _decoder.selectedAudioDeviceUID = savedInput;
         _operatingMode = @"DIG";
         _userHasChosenCustomMode = NO;
         _decoder.preserveDeviceSelection = YES;
@@ -403,8 +407,8 @@ static NSArray<NSString *> *CWBandSelectorNames(void) {
     self.keyer.onTransmitStateChanged = ^(BOOL transmitting, NSString *text) {
         typeof(self) strongSelf = weakSelf;
         if (!strongSelf) return;
-        BOOL globalInput=[strongSelf.decoder.selectedAudioDeviceUID isEqualToString:TX500CWSystemAudioDeviceUID];
-        strongSelf.decoder.suppressDecodingForLocalTX = (transmitting || strongSelf.isManualTuneActive) && globalInput;
+        // The decoder hears a radio input only; there is no local playback for it to pick up.
+        strongSelf.decoder.suppressDecodingForLocalTX = NO;
         if (transmitting) {
             strongSelf.txAbortButton.enabled = YES;
             strongSelf.txSendButton.enabled = NO;
@@ -466,7 +470,7 @@ static NSArray<NSString *> *CWBandSelectorNames(void) {
 + (nullable NSString *)pairedRadioOutputUIDForInputUID:(nullable NSString *)inputUID
                                          inputDevices:(NSArray<NSDictionary<NSString *, NSString *> *> *)inputs
                                         outputDevices:(NSArray<TX500AudioDeviceItem *> *)outputs {
-    if (inputUID.length == 0 || [inputUID isEqualToString:TX500CWSystemAudioDeviceUID]) return nil;
+    if (inputUID.length == 0) return nil;
     NSDictionary<NSString *, NSString *> *input = nil;
     for (NSDictionary<NSString *, NSString *> *device in inputs) {
         if ([device[@"uid"] isEqualToString:inputUID]) { input = device; break; }
@@ -794,8 +798,7 @@ static NSArray<NSString *> *CWBandSelectorNames(void) {
 #pragma mark - Audio Monitor & Recording
 
 - (void)startAudioMonitor {
-    if (self.decoder.selectedAudioDeviceUID.length > 0 &&
-        ![self.decoder.selectedAudioDeviceUID isEqualToString:TX500CWSystemAudioDeviceUID]) {
+    if (self.decoder.selectedAudioDeviceUID.length > 0) {
         self.audioEngine.selectedInputDeviceUID = self.decoder.selectedAudioDeviceUID;
     }
     self.audioEngine.masterVolume = self.monitorVolumeSlider ? self.monitorVolumeSlider.floatValue : 1.0f;
@@ -1129,7 +1132,7 @@ static NSArray<NSString *> *CWBandSelectorNames(void) {
     [self.startStopDecoderButton.widthAnchor constraintEqualToConstant:125].active = YES;
 
     self.audioDevicePopup = [[NSPopUpButton alloc] initWithFrame:NSZeroRect pullsDown:NO];
-    self.audioDevicePopup.toolTip = @"Choose and save the CW input here. System Audio (Direct) receives audio playing on this Mac. Microphone and USB inputs receive external radio audio.";
+    self.audioDevicePopup.toolTip = @"Choose and save the CW input here: the sound device that carries the radio's audio.";
     self.audioDevicePopup.controlSize = NSControlSizeSmall;
     self.audioDevicePopup.font = [NSFont systemFontOfSize:11];
     self.audioDevicePopup.target = self;
@@ -1929,7 +1932,7 @@ static NSArray<NSString *> *CWBandSelectorNames(void) {
     if (![self.decoder.selectedAudioDeviceUID isEqualToString:uid]) [self.decoder stopListening];
     self.decoder.preserveDeviceSelection = YES;
     self.decoder.selectedAudioDeviceUID = uid;
-    self.decoder.suppressDecodingForLocalTX=(self.keyer.isTransmitting || self.isManualTuneActive) && [uid isEqualToString:TX500CWSystemAudioDeviceUID];
+    self.decoder.suppressDecodingForLocalTX=NO;
     [self updateKeyerRadioOutputDevice];
     [self updateAudioDeviceMenu];
 }
@@ -1960,7 +1963,7 @@ static NSArray<NSString *> *CWBandSelectorNames(void) {
         self.hasLocalAudioSelection = YES;
         self.decoder.preserveDeviceSelection = YES;
         self.decoder.selectedAudioDeviceUID = uid;
-        self.decoder.suppressDecodingForLocalTX=(self.keyer.isTransmitting || self.isManualTuneActive) && [uid isEqualToString:TX500CWSystemAudioDeviceUID];
+        self.decoder.suppressDecodingForLocalTX=NO;
         [self updateKeyerRadioOutputDevice];
         [NSUserDefaults.standardUserDefaults setObject:uid forKey:CWInputPreferenceKey];
         if (self.logHandler) {
@@ -2121,7 +2124,7 @@ static NSArray<NSString *> *CWBandSelectorNames(void) {
             BOOL ok = self.serialCommandSender(txCmd);
             if (ok) {
                 self.isManualTuneActive = YES;
-                self.decoder.suppressDecodingForLocalTX=[self.decoder.selectedAudioDeviceUID isEqualToString:TX500CWSystemAudioDeviceUID];
+                self.decoder.suppressDecodingForLocalTX=NO;
                 NSUInteger generation = ++self.manualTuneGeneration;
                 self.txTuneButton.title = @"■ RX (Stop)";
                 self.txTuneButton.contentTintColor = [NSColor systemRedColor];
@@ -2175,7 +2178,7 @@ static NSArray<NSString *> *CWBandSelectorNames(void) {
 - (void)stopManualTransmit {
     if (self.isManualTuneActive) {
         self.isManualTuneActive = NO;
-        self.decoder.suppressDecodingForLocalTX=self.keyer.isTransmitting && [self.decoder.selectedAudioDeviceUID isEqualToString:TX500CWSystemAudioDeviceUID];
+        self.decoder.suppressDecodingForLocalTX=NO;
         self.txTuneButton.title = @"TX (Tune)";
         self.txTuneButton.contentTintColor = nil;
         self.txAbortButton.enabled = self.keyer.isTransmitting;

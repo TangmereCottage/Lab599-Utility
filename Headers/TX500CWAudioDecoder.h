@@ -14,9 +14,6 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
-FOUNDATION_EXPORT NSString * const TX500CWSystemAudioDeviceUID;
-// Opt-in diagnostic: plays fixtures through a separate process and checks the live tap.
-FOUNDATION_EXPORT int TX500CWRunLiveAudioCheck(NSString *directory, NSString *reportPath);
 
 @interface TX500CWSpectrumBin : NSObject
 @property (nonatomic, assign) NSInteger binId;

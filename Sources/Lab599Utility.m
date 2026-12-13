@@ -4930,12 +4930,6 @@ static NSInteger CWReceiveMode(NSString *command) {
 @end
 
 int main(int argc, const char *argv[]) {
-    if (argc == 4 && strcmp(argv[1], "--cw-system-audio-check") == 0) {
-        @autoreleasepool {
-            return TX500CWRunLiveAudioCheck([NSString stringWithUTF8String:argv[2]],
-                                          [NSString stringWithUTF8String:argv[3]]);
-        }
-    }
     @autoreleasepool {
         NSApplication *app = [NSApplication sharedApplication];
         AppDelegate *delegate = [AppDelegate new];

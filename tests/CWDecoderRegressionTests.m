@@ -6,7 +6,6 @@
 @interface TX500CWAudioDecoder (TestInput)
 - (void)processRawAudioSamples:(const float *)samples count:(int)count;
 - (void)processAudioBuffer:(AVAudioPCMBuffer *)buffer;
-- (void)consumeSystemAudio:(const AudioBufferList *)input format:(AVAudioFormat *)format;
 @end
 
 static int checks, failures;
@@ -126,36 +125,14 @@ int main(int argc, const char **argv) { @autoreleasepool {
     manual.afcEnabled=NO;
     [manual feedSyntheticMorseString:@"CQ TEST" wpm:50 pitchHz:650];
     Check(@"manual pitch fast CW",[manual.rawDecodedText stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet],@"CQ TEST");
-    // Exercise the HAL buffer bridge without creating a tap or asking for OS permission.
-    for (int interleaved=0;interleaved<2;interleaved++) {
-        double rate=44100;
-        NSData *pcm=Synthesize(@"SYSTEM AUDIO",rate,22,900,.2,.005,0);
-        TX500CWAudioDecoder *tapDecoder=[TX500CWAudioDecoder new];
-        AVAudioFormat *format=[[AVAudioFormat alloc] initWithCommonFormat:AVAudioPCMFormatFloat32
-            sampleRate:rate channels:2 interleaved:interleaved];
-        const float *input=pcm.bytes; NSUInteger n=pcm.length/sizeof(float);
-        for(NSUInteger offset=0;offset<n;offset+=511) { @autoreleasepool {
-            AVAudioFrameCount count=(AVAudioFrameCount)MIN(511,n-offset);
-            AVAudioPCMBuffer *buffer=[[AVAudioPCMBuffer alloc] initWithPCMFormat:format frameCapacity:count];
-            buffer.frameLength=count;
-            for(NSUInteger i=0;i<count;i++) {
-                if(interleaved) { buffer.floatChannelData[0][2*i]=input[offset+i]; buffer.floatChannelData[0][2*i+1]=-input[offset+i]; }
-                else { buffer.floatChannelData[0][i]=input[offset+i]; buffer.floatChannelData[1][i]=-input[offset+i]; }
-            }
-            [tapDecoder consumeSystemAudio:buffer.audioBufferList format:format];
-        } }
-        Check(interleaved ? @"system tap interleaved stereo" : @"system tap planar stereo",
-            [tapDecoder.rawDecodedText stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet],@"SYSTEM AUDIO");
-    }
-    if (@available(macOS 14.2,*)) {
+    {
+        // The system-audio tap has been removed: the decoder lists real inputs only.
         TX500CWAudioDecoder *selection=[TX500CWAudioDecoder new];
-        selection.selectedAudioDeviceUID=TX500CWSystemAudioDeviceUID;
         [selection refreshAudioDevices];
-        Check(@"system audio selection survives refresh",selection.selectedAudioDeviceUID,TX500CWSystemAudioDeviceUID);
         BOOL found=NO;
         for(NSDictionary *device in selection.availableAudioInputDevices)
-            if([device[@"uid"] isEqualToString:TX500CWSystemAudioDeviceUID]) found=YES;
-        Check(@"system audio appears in inputs",found ? @"YES" : @"NO",@"YES");
+            if([device[@"uid"] isEqualToString:@"cw-system-audio"]) found=YES;
+        Check(@"system audio is not offered",found ? @"YES" : @"NO",@"NO");
         [selection stopListening]; [selection stopListening];
         Check(@"repeated capture stop",selection.isListening ? @"YES" : @"NO",@"NO");
     }
