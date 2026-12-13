@@ -1,0 +1,135 @@
+#import <Foundation/Foundation.h>
+#import "TX500StationCore.h"
+#import "TX500ConnectionSupervisor.h"
+static NSUInteger checks;
+static void Check(BOOL ok, NSString *why) { checks++; if (!ok) { fprintf(stderr, "FAIL: %s\n", why.UTF8String); exit(1); } }
+static void Spin(void) { [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.05]]; }
+
+// An in-memory TX-500 that can be switched off.
+@interface FakeLinkRadio : NSObject
+@property (atomic) NSMutableDictionary *state;
+@property (atomic) BOOL silent;
+@property (atomic) NSUInteger queries;
+@end
+@implementation FakeLinkRadio
+- (instancetype)init { if ((self = [super init])) { _state = [@{@"frequency": @7074000, @"mode": @6, @"rxVFO": @0, @"txVFO": @0, @"xit": @0, @"vox": @0, @"tx": @0} mutableCopy]; } return self; }
+- (NSDictionary *)readState:(NSError **)error { @synchronized (self) { return self.silent ? nil : [self.state copy]; } }
+- (BOOL)setTransmit:(BOOL)tx error:(NSError **)error { @synchronized (self) { self.state[@"tx"] = @(tx); } return YES; }
+- (NSString *)query:(NSString *)q error:(NSError **)error {
+    @synchronized (self) {
+        self.queries = self.queries + 1;
+        if (self.silent) return nil;
+        if ([q isEqual:@"FA;"]) return [NSString stringWithFormat:@"FA%011lld;", [self.state[@"frequency"] longLongValue]];
+        if ([q isEqual:@"MD;"]) return [NSString stringWithFormat:@"MD%ld;", (long)[self.state[@"mode"] integerValue]];
+        if ([q isEqual:@"PT;"]) return [NSString stringWithFormat:@"PT%d;", [self.state[@"tx"] boolValue] ? 1 : 0];
+    }
+    return nil;
+}
+- (BOOL)send:(NSString *)c error:(NSError **)error { return YES; }
+- (void)close {}
+@end
+
+int main(void) {
+    @autoreleasepool {
+        NSString *cable = @"/dev/cu.usbserial-1110", *headset = @"/dev/cu.BoseQCUltraHeadphones";
+        Check([TX500ConnectionSupervisor portLooksLikeRadioCable:cable] && [TX500ConnectionSupervisor portLooksLikeRadioCable:@"/dev/cu.SLAB_USBtoUART"] &&
+              ![TX500ConnectionSupervisor portLooksLikeRadioCable:headset], @"USB serial adapters are told apart from a headset's port");
+
+        TX500StationCore *core = [TX500StationCore new];
+        FakeLinkRadio *radio = [FakeLinkRadio new];
+        __block NSUInteger opens = 0;
+        core.transportFactory = ^id(NSString *path) { (void)path; opens++; return radio; };
+
+        TX500ConnectionSupervisor *supervisor = [[TX500ConnectionSupervisor alloc] initWithCore:core];
+        __block NSArray<NSString *> *ports = @[];
+        __block NSArray<NSDictionary<NSString *, NSString *> *> *inputs = @[@{@"name": @"MacBook Pro Microphone", @"uid": @"builtin"}];
+        supervisor.portLister = ^NSArray<NSString *> * { return ports; };
+        supervisor.audioInputLister = ^NSArray<NSDictionary<NSString *, NSString *> *> * { return inputs; };
+        __block NSUInteger portEvents = 0, stateEvents = 0;
+        NSMutableArray<NSString *> *log = [NSMutableArray array];
+        supervisor.portsChanged = ^{ portEvents++; };
+        supervisor.stateChanged = ^{ stateEvents++; };
+        supervisor.logHandler = ^(NSString *line) { [log addObject:line]; };
+        Check(supervisor.state == TX500LinkUnknown && [supervisor.summary isEqual:@"Checking radio…"], @"Before the first check nothing is claimed");
+
+        // No cable at all, then only a headset.
+        [supervisor evaluate]; Spin();
+        Check(supervisor.state == TX500LinkNoCable && !supervisor.ready && [supervisor.advice containsString:@"cable"], @"With no serial ports the cable is what is missing");
+        Check(portEvents == 0, @"The first look at the ports is not a change");
+        ports = @[headset]; supervisor.selectedPort = headset;
+        [supervisor evaluate]; Spin();
+        Check(supervisor.state == TX500LinkNoCable && portEvents == 1, @"A headset's serial port is not a radio cable, and the app hears that the ports changed");
+
+        // The cable arrives.
+        ports = @[headset, cable];
+        [supervisor evaluate]; Spin();
+        Check(supervisor.state == TX500LinkWrongPort && [supervisor.advice containsString:@"BoseQC"] && portEvents == 2, @"With the headset still selected, the advice names it");
+        supervisor.selectedPort = @"";
+        [supervisor evaluate];
+        Check(supervisor.state == TX500LinkWrongPort && [supervisor.advice containsString:@"not selected"], @"With nothing selected, it says to choose the adapter");
+        supervisor.selectedPort = cable;
+        [supervisor evaluate];
+        Check(supervisor.state == TX500LinkPaused && radio.queries == 0, @"While a tool screen holds the port closed, the radio is not asked");
+
+        // An operating screen opens the shared connection.
+        [core selectOwner:@"Station" port:cable error:nil];
+        [supervisor evaluate]; Spin();
+        Check(supervisor.state == TX500LinkConnected && supervisor.frequencyHz == 7074000 && supervisor.mode == 6, @"A reply from the radio means connected");
+        Check([supervisor.summary isEqual:@"Radio connected, audio missing"] && !supervisor.ready && [supervisor.advice containsString:@"sound device"], @"Without the radio's sound device the station is not ready");
+        inputs = @[@{@"name": @"MacBook Pro Microphone", @"uid": @"builtin"}, @{@"name": @"USB Audio Device", @"uid": @"usb-1"}];
+        [supervisor evaluate]; Spin();
+        Check(supervisor.ready && [supervisor.summary isEqual:@"Radio connected · 7.074 MHz DIG"] && supervisor.advice.length == 0 && [supervisor.audioName isEqual:@"USB Audio Device"], @"Radio and sound device present: ready, with the dial in the summary");
+        supervisor.radioAudioUID = @"usb-2";
+        [supervisor evaluate];
+        Check(!supervisor.audioPresent, @"When the station names its radio input, another USB sound device does not count");
+        supervisor.radioAudioUID = @"usb-1";
+        [supervisor evaluate]; Spin();
+        Check(supervisor.audioPresent && supervisor.ready, @"The named radio input counts");
+
+        // Retuning updates the pill but does not fill the log.
+        NSUInteger logged = log.count, events = stateEvents;
+        @synchronized (radio) { radio.state[@"frequency"] = @14074000; radio.state[@"mode"] = @2; }
+        [supervisor evaluate]; Spin();
+        Check([supervisor.summary isEqual:@"Radio connected · 14.074 MHz USB"] && stateEvents == events + 1 && log.count == logged, @"A retune changes the summary without a log line");
+
+        // The radio is switched off.
+        radio.silent = YES;
+        [supervisor evaluate];
+        Check(supervisor.state == TX500LinkConnected, @"One missed reply is forgiven");
+        [supervisor evaluate]; Spin();
+        Check(supervisor.state == TX500LinkNotAnswering && supervisor.frequencyHz == 0 && [supervisor.advice containsString:@"LAB599"] && log.count == logged + 1, @"Two in a row: not answering, with what to check, logged once");
+        NSUInteger opensBefore = opens;
+        [supervisor evaluate];
+        Check(opens == opensBefore + 1, @"After about ten seconds of silence the serial connection is opened afresh");
+        [supervisor evaluate]; [supervisor evaluate]; Spin();
+        Check(opens == opensBefore + 1 && log.count == logged + 1, @"It is not reopened on every pass, and the log is not repeated");
+        radio.silent = NO;
+        [supervisor evaluate]; Spin();
+        Check(supervisor.state == TX500LinkConnected && supervisor.ready && log.count == logged + 2, @"When the radio answers again the station is ready again");
+
+        // Transmitting: the serial line is left alone.
+        Check([core transmit:YES owner:@"Station" error:nil], @"The fixture keys the simulated radio");
+        NSUInteger asked = radio.queries;
+        radio.silent = YES;
+        [supervisor evaluate]; [supervisor evaluate]; [supervisor evaluate];
+        Check(supervisor.state == TX500LinkConnected && radio.queries == asked, @"While a station is keyed the radio is not polled");
+        Check(![core reopenTransportIfIdle], @"and the connection is never reopened under a transmission");
+        radio.silent = NO;
+        Check([core transmit:NO owner:@"Station" error:nil], @"The fixture returns to receive");
+
+        // The cable is pulled.
+        ports = @[headset];
+        [supervisor evaluate]; Spin();
+        Check(supervisor.state == TX500LinkNoCable && portEvents == 3, @"Pulling the cable is noticed and reported to the app");
+
+        // The timer runs the same pass by itself.
+        ports = @[headset, cable];
+        [supervisor start];
+        for (int i = 0; i < 40 && supervisor.state != TX500LinkConnected; i++) Spin();
+        [supervisor stop]; Spin();
+        Check(supervisor.state == TX500LinkConnected && portEvents == 4, @"Started, it finds the returned cable without being asked");
+
+        printf("PASS: connection supervisor (%lu checks)\n", (unsigned long)checks);
+    }
+    return 0;
+}

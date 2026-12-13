@@ -439,6 +439,17 @@ NSString *const TXStationRadioChanged=@"TXStationRadioChanged";
         [self cacheState]; [_lock unlock]; return ok;
     } @finally { if (releaseRequested) [self endReleaseRequest]; }
 }
+- (BOOL)reopenTransportIfIdle {
+    [_lock lock];
+    BOOL reopened=NO;
+    if(!_ownsTX && !_faulted && _port.length && _owner.length) {
+        [_transport close];
+        _transport=self.transportFactory ? self.transportFactory(_port) : [[TX500VoiceCATRadio alloc] initWithPort:_port];
+        _snapshot=@{}; _receiveFailureStreak=0; reopened=YES;
+    }
+    [self cacheState]; [_lock unlock];
+    return reopened;
+}
 - (void)forceCloseTransport {
     // Cancel I/O cooperatively. Only its serialized owner may close the descriptor.
     id transport;

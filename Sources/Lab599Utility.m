@@ -21,6 +21,9 @@
 #import "TX500VoiceKeyerController.h"
 #import "TX500StationController.h"
 #import "TX500RigctlServer.h"
+#import "TX500ConnectionSupervisor.h"
+#import "TX500StationCheck.h"
+#import "TX500XaraModem.h"
 #import "TX500WinlinkController.h"
 #import "TX500DXClusterController.h"
 #import "TX500SSTVStationController.h"
@@ -32,6 +35,7 @@
 
 static NSString * const kLastCATPortKey = @"TX500_LastCATPort";
 static NSString * const kRigControlEnabledKey = @"TX500_RigControlServerEnabled";
+static NSString * const kLastOperatingScreenKey = @"TX500_LastOperatingScreen";
 
 // CAT adapters appear as cu.usbserial-*, cu.usbmodem*, cu.SLAB_USBtoUART or
 // cu.wchusbserial*. Other cu.* entries (headphones, phones) are serial ports
@@ -293,6 +297,8 @@ static void dumpViewTree(NSView *v, int depth, NSMutableString *outStr) {
 @property(nonatomic) BOOL voiceOwnsRadio;
 @property(nonatomic, strong) TX500StationCore *stationCore;
 @property(nonatomic, strong) TX500RigctlServer *rigControlServer;
+@property(nonatomic, strong) TX500ConnectionSupervisor *connectionSupervisor;
+@property(nonatomic, strong) TX500StationCheckWindowController *stationCheckController;
 @property(nonatomic, strong) TX500WinlinkController *winlinkController;
 @property(nonatomic, strong) NSMenuItem *rigControlMenuItem;
 @property(nonatomic, strong) TX500StationController *stationController;
@@ -446,6 +452,60 @@ static NSInteger CWReceiveMode(NSString *command) {
     if (self.operationPicker.selectedSegment == 12) [self.ft8StationController refreshRadioFrequency];
     [self updateConnectionStatusBar]; // the pill now depends on which port is selected
 }
+#pragma mark - Station Check
+
+- (TX500StationCheckInputs *)stationCheckInputs {
+    TX500ConnectionSupervisor *link = self.connectionSupervisor;
+    TX500StationCheckInputs *inputs = [TX500StationCheckInputs new];
+    inputs.linkState = link.state;
+    inputs.selectedPort = link.selectedPort ?: @"";
+    inputs.frequencyHz = link.frequencyHz;
+    inputs.modeName = [TX500ConnectionSupervisor nameForMode:link.mode];
+    inputs.audioPresent = link.audioPresent;
+    inputs.audioName = link.audioName ?: @"";
+    // The supervisor words one thing at a time; the check shows cable/radio and audio separately.
+    inputs.linkAdvice = link.state == TX500LinkConnected ? @"" : (link.advice ?: @"");
+    inputs.audioAdvice = @"The radio's sound device is not present. Unplug and replug the USB audio cable; if it still does not appear, try another USB port.";
+    inputs.microphoneStatus = [TX500StationCheck microphoneStatus];
+    TX500TimeSnapshot *clock = [[TX500DisciplinedClock sharedClock] snapshot];
+    inputs.timeTrust = clock.trustState;
+    inputs.timeOffsetSeconds = clock.offsetFromSystemSeconds;
+    inputs.timeUncertaintySeconds = clock.uncertaintySeconds;
+    inputs.networkTimeEnabled = [NSUserDefaults.standardUserDefaults boolForKey:@"TX500_NetworkTimeEnabled"];
+    inputs.callsign = [NSUserDefaults.standardUserDefaults stringForKey:@"TX500_OperatorCallsign"] ?: @"";
+    inputs.grid = [NSUserDefaults.standardUserDefaults stringForKey:@"TX500_OperatorGrid"] ?: @"";
+    TX500XaraModem *modem = TX500XaraModem.sharedModem;
+    inputs.modemAvailable = @(modem.available);
+    inputs.modemDetail = modem.available ? [NSString stringWithFormat:@"xara %@ built in", modem.version] : modem.unavailableReason;
+    inputs.mailProgramPath = [TX500PatHelper executablePathWithDefaults:NSUserDefaults.standardUserDefaults];
+    return inputs;
+}
+- (TX500StationCheckWindowController *)stationCheck {
+    if (!self.stationCheckController) {
+        self.stationCheckController = [TX500StationCheckWindowController new];
+        __weak AppDelegate *weakSelf = self;
+        self.stationCheckController.inputsProvider = ^TX500StationCheckInputs * { return [weakSelf stationCheckInputs]; };
+        self.stationCheckController.radioAudioUIDProvider = ^NSString * { return weakSelf.connectionSupervisor.audioUID; };
+    }
+    return self.stationCheckController;
+}
+- (void)showStationCheck:(id)sender {
+    (void)sender;
+    [[self stationCheck] showCheck];
+}
+// A few seconds after launch, when the cable, radio, sound device or permission is missing,
+// say so once instead of leaving the operator to find out on the first decode that never comes.
+- (void)openStationCheckIfNeededAtLaunch {
+    TX500StationCheckWindowController *check = [self stationCheck];
+    if (!check.opensAtLaunchWhenNeeded) return;
+    if ([TX500StationCheck hasConnectionProblem:[TX500StationCheck itemsForInputs:[self stationCheckInputs]]]) [check showCheck];
+}
+
+// The supervisor checks the port the station uses, whichever code path chose it.
+- (void)setStationPort:(NSString *)stationPort {
+    _stationPort = [stationPort copy];
+    self.connectionSupervisor.selectedPort = stationPort ?: @"";
+}
 - (NSString *)currentStationPort { return self.hasPorts ? self.portMenu.selectedItem.title : @""; }
 - (BOOL)applicationUpdateIsSafe {
     return NSApp.modalWindow == nil && self.window.attachedSheet == nil &&
@@ -470,6 +530,7 @@ static NSInteger CWReceiveMode(NSString *command) {
     (void)notification;
     [TX500StationStore.sharedStore captureLegacySettings];
     NSDictionary *profile=TX500StationStore.sharedStore.activeProfile;
+    self.connectionSupervisor.radioAudioUID=[profile[@"radioInput"] isKindOfClass:NSString.class] && [profile[@"radioInput"] length] ? profile[@"radioInput"] : nil;
     self.cwStationController.keyer.myCallsign=profile[@"call"] ?: @"";
     self.cwStationController.assistant.myCallsign=profile[@"call"] ?: @"";
     [self.cwStationController applyStationInputDeviceUID:profile[@"radioInput"]];
@@ -742,6 +803,8 @@ static NSInteger CWReceiveMode(NSString *command) {
     [menu addItem:helpItem];
     NSMenu *helpMenu = [[NSMenu alloc] initWithTitle:@"Help"];
     NSMenuItem *openHelp = [helpMenu addItemWithTitle:@"Lab599 Utility Help" action:@selector(selectHelpTab:) keyEquivalent:@"?"];
+    NSMenuItem *stationCheckItem = [helpMenu addItemWithTitle:@"Station Check…" action:@selector(showStationCheck:) keyEquivalent:@"k"];
+    stationCheckItem.target = self;
     openHelp.target = self;
     [helpMenu addItem:[NSMenuItem separatorItem]];
     NSMenuItem *helpAbout = [helpMenu addItemWithTitle:@"About Lab599 Utility" action:@selector(showAboutWindow:) keyEquivalent:@""];
@@ -969,6 +1032,8 @@ static NSInteger CWReceiveMode(NSString *command) {
 
     // Status Pill Badge
     self.statusPillBox = [NSBox new];
+    // A click on the status pill opens the Station Check.
+    [self.statusPillBox addGestureRecognizer:[[NSClickGestureRecognizer alloc] initWithTarget:self action:@selector(showStationCheck:)]];
     self.statusPillBox.translatesAutoresizingMaskIntoConstraints = NO;
     self.statusPillBox.boxType = NSBoxCustom;
     self.statusPillBox.cornerRadius = 11.0;
@@ -1263,6 +1328,15 @@ static NSInteger CWReceiveMode(NSString *command) {
 
     __weak AppDelegate *weakSelf = self;
     self.stationCore=[TX500StationCore new];
+    // Watches the cable, the radio and its sound device, and says in one place what is missing.
+    self.connectionSupervisor=[[TX500ConnectionSupervisor alloc] initWithCore:self.stationCore];
+    self.connectionSupervisor.logHandler=^(NSString *message) { [weakSelf appendLog:message]; };
+    self.connectionSupervisor.stateChanged=^{ [weakSelf updateConnectionStatusBar]; [weakSelf.stationCheckController refresh]; };
+    self.connectionSupervisor.portsChanged=^{
+        // A cable was plugged in or pulled: rebuild the port menu, which reselects the remembered
+        // port and reopens CAT on it. Never in the middle of a firmware or settings transfer.
+        if(!weakSelf.busy) [weakSelf refreshPorts:nil];
+    };
     self.rigControlServer=[[TX500RigctlServer alloc] initWithCore:self.stationCore];
     self.rigControlServer.controlOwners=@[@"Winlink",@"Station"];
     self.rigControlServer.logHandler=^(NSString *message) { [weakSelf appendLog:message]; };
@@ -1860,6 +1934,9 @@ static NSInteger CWReceiveMode(NSString *command) {
     [self appendLog:@"BL20 protocol engine ready: 57600 baud, 8N1, two-ACK header+payload cycle."];
     [self appendLog:@"TimeSync ready: 9600 baud, TM set/query with clock read-back verification."];
     [self refreshPorts:nil];
+    NSString *radioInput = TX500StationStore.sharedStore.activeProfile[@"radioInput"];
+    self.connectionSupervisor.radioAudioUID = [radioInput isKindOfClass:NSString.class] && radioInput.length ? radioInput : nil;
+    [self.connectionSupervisor start];
     [self updateClockPreview:nil];
     self.clockTimer = [NSTimer scheduledTimerWithTimeInterval:1 target:self selector:@selector(updateClockPreview:) userInfo:nil repeats:YES];
     [self updateConsoleToggleButton];
@@ -2033,6 +2110,21 @@ static NSInteger CWReceiveMode(NSString *command) {
     if ([[NSProcessInfo processInfo].arguments containsObject:@"--preferences"] ||
         [[NSProcessInfo processInfo].arguments containsObject:@"--prefs"]) {
         [self showPreferencesWindow:nil];
+    }
+    // Open ready to operate: the operating screen used last, Station the first time. Screens that
+    // close the CAT port (Firmware Update and the other tools) and screens that start listening
+    // are never restored. A launch with "--" arguments (tests, shortcuts) keeps the old start.
+    BOOL launchedWithOptions = NO;
+    for (NSString *argument in NSProcessInfo.processInfo.arguments) if ([argument hasPrefix:@"--"]) launchedWithOptions = YES;
+    if (!launchedWithOptions) {
+        NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+        NSInteger screen = [defaults objectForKey:kLastOperatingScreenKey] ? [defaults integerForKey:kLastOperatingScreenKey] : 15;
+        if (![@[@12, @13, @15, @16, @20] containsObject:@(screen)]) screen = 15; // FT8, Logbook, Station, DX Cluster, Winlink
+        self.operationPicker.selectedSegment = screen;
+        [self operationChanged:nil];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(6 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            [self openStationCheckIfNeededAtLaunch];
+        });
     }
     if ([[NSProcessInfo processInfo].arguments containsObject:@"--ft8"]) {
         [self selectFT8StationTab:nil];
@@ -2409,6 +2501,18 @@ static NSInteger CWReceiveMode(NSString *command) {
         self.connectionStatusLabel.textColor = [NSColor colorWithSRGBRed:0.12 green:0.65 blue:0.25 alpha:1.0];
         self.statusPillBox.fillColor   = [NSColor colorWithSRGBRed:0.20 green:0.75 blue:0.35 alpha:0.12];
         self.statusPillBox.borderColor = [NSColor colorWithSRGBRed:0.20 green:0.75 blue:0.35 alpha:0.35];
+    } else if (self.connectionSupervisor && self.connectionSupervisor.state != TX500LinkUnknown) {
+        // Nothing is streaming: say whether the radio itself is there. Green only when it has
+        // answered a CAT question and its sound device is present.
+        TX500ConnectionSupervisor *link = self.connectionSupervisor;
+        NSColor *color = link.ready ? [NSColor colorWithSRGBRed:0.20 green:0.75 blue:0.35 alpha:1.0] :
+            (link.state == TX500LinkPaused ? NSColor.systemGrayColor :
+             (link.state == TX500LinkNoCable ? NSColor.systemGrayColor : NSColor.systemOrangeColor));
+        self.statusLEDView.layer.backgroundColor = color.CGColor;
+        self.connectionStatusLabel.stringValue = link.summary;
+        self.connectionStatusLabel.textColor = link.ready ? NSColor.labelColor : (color == NSColor.systemGrayColor ? NSColor.secondaryLabelColor : color);
+        self.statusPillBox.fillColor   = [color colorWithAlphaComponent:0.12];
+        self.statusPillBox.borderColor = [color colorWithAlphaComponent:0.35];
     } else if (self.hasPorts && !TX500PortLooksLikeUSBSerial(self.portMenu.selectedItem.title ?: @"")) {
         // A port is selected, but it is not a USB serial adapter.
         self.statusLEDView.layer.backgroundColor = [NSColor systemOrangeColor].CGColor;
@@ -2430,6 +2534,10 @@ static NSInteger CWReceiveMode(NSString *command) {
         self.statusPillBox.fillColor   = [NSColor colorWithCalibratedWhite:0.5 alpha:0.08];
         self.statusPillBox.borderColor = [NSColor colorWithCalibratedWhite:0.5 alpha:0.22];
     }
+    // Hovering over the pill says what to do when something is missing.
+    NSString *advice = self.connectionSupervisor.advice ?: @"";
+    self.statusPillBox.toolTip = advice.length ? [advice stringByAppendingString:@" Click for the full Station Check."] : @"Click for the Station Check.";
+    self.connectionStatusLabel.toolTip = self.statusPillBox.toolTip;
 }
 
 
@@ -2495,6 +2603,7 @@ static NSInteger CWReceiveMode(NSString *command) {
         return;
     }
     if (!isFW) [self clearFirmwareCATVerification];
+    if (!exclusive) [NSUserDefaults.standardUserDefaults setInteger:operation forKey:kLastOperatingScreenKey];
     self.voiceOwnsRadio=isVoice;
     self.voiceKeyerController.view.hidden=!isVoice;
     self.stationController.view.hidden=!isStation;
@@ -4810,6 +4919,7 @@ static NSInteger CWReceiveMode(NSString *command) {
     self.rigControlMenuItem.state = enable ? NSControlStateValueOn : NSControlStateValueOff;
 }
 - (void)applicationWillTerminate:(NSNotification *)notification {
+    [self.connectionSupervisor stop];
     [self.winlinkController stopModem];
     [self.rigControlServer stop];
     [Lab599FamilyFleet.sharedFleet stop];

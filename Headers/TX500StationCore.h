@@ -31,6 +31,10 @@ FOUNDATION_EXPORT NSString *const TXStationRadioChanged;
 - (void)requestReleaseForOwner:(nullable NSString *)owner restoreMode:(NSInteger)mode completion:(nullable void (^)(BOOL confirmed))completion;
 - (BOOL)suspend:(NSError **)error;
 - (void)forceCloseTransport;
+// Drops the serial descriptor and opens a new one on the same port, keeping the owner. For a
+// descriptor gone stale after a replug or sleep. NO, and nothing changes, while a transmission
+// is owned or unresolved, or before a port and owner are selected.
+- (BOOL)reopenTransportIfIdle;
 - (id<TX500VoiceRadio>)voiceAdapter;
 // One step for a screen change. releaseFirst: the owned TX is released and an unconfirmed RX
 // answers NO with nothing changed. closePort (exclusive tools): then suspend, never a forced

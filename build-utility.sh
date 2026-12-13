@@ -20,6 +20,8 @@ if [ "${1:-}" = "--test" ] || [ "${1:-}" = "--test-only" ]; then
     sh tests/run-station-tests.sh
     sh tests/run-station-tuning-tests.sh
     sh tests/run-rigctl-server-tests.sh
+    sh tests/run-connection-supervisor-tests.sh
+    sh tests/run-station-check-tests.sh
     sh tests/run-world-map-tests.sh
     sh tests/run-voice-keyer-tests.sh
     FW_PATH="../mtrx1.30.00.fw"
@@ -159,7 +161,7 @@ clang -O2 -Wall -Wextra -Wno-unused-parameter -Werror -fobjc-arc \
     Sources/TX500FT8Message.m Sources/TX500FT8AudioEngine.m Sources/TX500FT8AutoEngine.m Sources/TX500FT8WaterfallView.m Sources/TX500FT8StationController.m Sources/TX500WorldMapView.m \
     Sources/TX500LogbookManager.m Sources/TX500CallsignLookupService.m Sources/TX500CloudSyncEngine.m Sources/TX500WebAuthenticatorController.m Sources/TX500CloudSettingsController.m Sources/TX500LogbookController.m \
     Sources/TX500DXCluster.m Sources/TX500DXClusterController.m \
-    Sources/TX500StationCore.m Sources/TX500RigctlServer.m Sources/TX500XaraModem.m Sources/TX500WinlinkController.m Sources/TX500StationStore.m Sources/TX500PSKReporter.m Sources/TX500StationController.m \
+    Sources/TX500StationCore.m Sources/TX500ConnectionSupervisor.m Sources/TX500StationCheck.m Sources/TX500RigctlServer.m Sources/TX500XaraModem.m Sources/TX500WinlinkController.m Sources/TX500StationStore.m Sources/TX500PSKReporter.m Sources/TX500StationController.m \
     Sources/TX500VoiceCATRadio.m Sources/TX500VoiceAudio.m Sources/TX500VoiceLibrary.m Sources/TX500VoiceKeyer.m Sources/TX500VoiceKeyerController.m \
     Sources/TX500SSTVEngine.m Sources/TX500SSTVStationController.m Sources/TX500SSTVOptionNotes.m Sources/TX500SSTVLogDraft.m Sources/TX500SSTVRecordingStore.m Sources/TX500FaxEngine.m Sources/TX500FaxStationController.m \
     Sources/TX500ModEngine.m Sources/TX500ModController.m Sources/Lab599FamilyFleet.m \
