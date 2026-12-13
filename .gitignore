@@ -54,3 +54,6 @@ validation/
 
 # Pinned upstream update runtime (scripts/prepare-sparkle.sh restores it).
 Vendor/Sparkle/
+
+# Scratch output from diagnostics (sample, vmmap, heap); never part of the source
+ft8-*.txt
