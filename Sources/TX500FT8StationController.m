@@ -4686,16 +4686,8 @@ static NSView *MakeFT8FlexSpacer(void) {
             }
         }
     }
-    if (!restored) {
-        // Default to Iran 🇮🇷 if available, else first item
-        for (NSMenuItem *it in self.alertCountryPopup.itemArray) {
-            if ([it.representedObject isEqualToString:@"Iran"]) {
-                [self.alertCountryPopup selectItem:it];
-                restored = YES;
-                break;
-            }
-        }
-    }
+    // With nothing chosen yet, start on the neutral first item ("All Countries (Alert Disabled)"),
+    // not on any particular country.
     if (!restored && self.alertCountryPopup.numberOfItems > 0) {
         [self.alertCountryPopup selectItemAtIndex:0];
     }
