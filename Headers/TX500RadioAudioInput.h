@@ -44,6 +44,7 @@ typedef NS_ENUM(NSInteger, TX500AudioStreamState) {
 @property (nonatomic) double levelDb;              // of the latest buffer; -120 when none
 @property (nonatomic) double secondsSinceAudio;    // large when none has arrived since opening
 @property (nonatomic, copy) NSString *detail;      // "" or the reason for the current state
+@property (nonatomic) BOOL isOpen;                 // a queue is open on the device right now
 @property (nonatomic, readonly) BOOL audioIsArriving;   // running, with a buffer in the last second
 @end
 

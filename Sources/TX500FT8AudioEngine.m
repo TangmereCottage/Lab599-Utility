@@ -7,6 +7,7 @@
 //
 
 #import "TX500FT8AudioEngine.h"
+#import "TX500RadioAudioInput.h"
 #import <AppKit/AppKit.h>
 #import "TX500TimeDiscipline.h"
 #import <math.h>
@@ -35,9 +36,8 @@ static dispatch_queue_t TX500FT8DecodeQueue(void) {
 }
 
 @interface TX500FT8AudioEngine () {
-    AudioQueueRef _inputQueue;
+    TX500RadioAudioSubscription *_inputSubscription; // receive audio comes from the shared radio input
     AudioQueueRef _outputQueue;
-    AudioQueueBufferRef _inputBuffers[4];
     AudioQueueBufferRef _outputBuffers[4];
 
     // Receive slot audio buffer (mono float)
@@ -216,30 +216,7 @@ static int TX500CompareFloatAscending(const void *lhs, const void *rhs) {
     return (a > b) - (a < b);
 }
 
-// AudioQueue Callbacks
-static void FT8AudioQueueInputCallback(void *inUserData,
-                                       AudioQueueRef inAQ,
-                                       AudioQueueBufferRef inBuffer,
-                                       const AudioTimeStamp *inStartTime,
-                                       UInt32 inNumberPacketDescriptions,
-                                       const AudioStreamPacketDescription *inPacketDescs) {
-    (void)inNumberPacketDescriptions;
-    (void)inPacketDescs;
-    TX500FT8AudioEngine *engine = (__bridge TX500FT8AudioEngine *)inUserData;
-    if (!engine || !engine.isMonitoring) return;
-
-    const float *samples = (const float *)inBuffer->mAudioData;
-    UInt32 frameCount = inBuffer->mAudioDataByteSize / sizeof(float);
-
-    if (frameCount > 0 && samples) {
-        [engine appendIncomingAudioSamples:samples count:frameCount timestamp:inStartTime];
-    }
-
-    if (engine.isMonitoring && inAQ) {
-        AudioQueueEnqueueBuffer(inAQ, inBuffer, 0, NULL);
-    }
-}
-
+// AudioQueue callback (transmit audio). Receive audio arrives through TX500RadioAudioInput.
 static void FT8AudioQueueOutputCallback(void *inUserData,
                                         AudioQueueRef inAQ,
                                         AudioQueueBufferRef inBuffer) {
@@ -751,14 +728,8 @@ static OSStatus FT8AudioHardwareDevicesListener(AudioObjectID inObjectID,
     format.mFormatFlags=kAudioFormatFlagIsFloat|kAudioFormatFlagIsPacked;
     format.mBytesPerPacket=4; format.mFramesPerPacket=1; format.mBytesPerFrame=4;
     format.mChannelsPerFrame=1; format.mBitsPerChannel=32;
-    OSStatus status=AudioQueueNewInput(&format,FT8AudioQueueInputCallback,(__bridge void *)self,NULL,NULL,0,&_inputQueue);
-    if(status!=noErr) return [self audioSetupFailed:status step:@"create the receive queue" error:error];
-    if(self.selectedInputDeviceUID.length && ![self.selectedInputDeviceUID isEqual:@"default"]) {
-        CFStringRef uid=(__bridge CFStringRef)self.selectedInputDeviceUID;
-        status=AudioQueueSetProperty(_inputQueue,kAudioQueueProperty_CurrentDevice,&uid,sizeof(uid));
-        if(status!=noErr) return [self audioSetupFailed:status step:@"select the radio input" error:error];
-    }
-    status=AudioQueueNewOutput(&format,FT8AudioQueueOutputCallback,(__bridge void *)self,NULL,NULL,0,&_outputQueue);
+    // Transmit audio: this engine's own output queue, as before.
+    OSStatus status=AudioQueueNewOutput(&format,FT8AudioQueueOutputCallback,(__bridge void *)self,NULL,NULL,0,&_outputQueue);
     if(status!=noErr) return [self audioSetupFailed:status step:@"create the transmit queue" error:error];
     if(self.selectedOutputDeviceUID.length && ![self.selectedOutputDeviceUID isEqual:@"default"]) {
         CFStringRef uid=(__bridge CFStringRef)self.selectedOutputDeviceUID;
@@ -766,10 +737,6 @@ static OSStatus FT8AudioHardwareDevicesListener(AudioObjectID inObjectID,
         if(status!=noErr) return [self audioSetupFailed:status step:@"select the transmit output" error:error];
     }
     for(int i=0;i<4;i++) {
-        status=AudioQueueAllocateBuffer(_inputQueue,1200*sizeof(float),&_inputBuffers[i]);
-        if(status!=noErr) return [self audioSetupFailed:status step:@"allocate a receive buffer" error:error];
-        status=AudioQueueEnqueueBuffer(_inputQueue,_inputBuffers[i],0,NULL);
-        if(status!=noErr) return [self audioSetupFailed:status step:@"queue a receive buffer" error:error];
         status=AudioQueueAllocateBuffer(_outputQueue,120*sizeof(float),&_outputBuffers[i]);
         if(status!=noErr) return [self audioSetupFailed:status step:@"allocate a transmit buffer" error:error];
         memset(_outputBuffers[i]->mAudioData,0,120*sizeof(float));
@@ -777,18 +744,38 @@ static OSStatus FT8AudioHardwareDevicesListener(AudioObjectID inObjectID,
         status=AudioQueueEnqueueBuffer(_outputQueue,_outputBuffers[i],0,NULL);
         if(status!=noErr) return [self audioSetupFailed:status step:@"queue a transmit buffer" error:error];
     }
-    status=AudioQueueStart(_inputQueue,NULL);
-    if(status!=noErr) return [self audioSetupFailed:status step:@"start the receive queue" error:error];
+    // Receive audio: the shared radio input, at the same 12 kHz and 100 ms buffers this engine
+    // used to ask macOS for, with the system's timestamps passed through. The shared input
+    // reopens the stream if audio stops arriving. Tearing this down and setting it up again
+    // (after each transmission) closes and reopens the stream, as the private queue was.
+    __weak typeof(self) weakSelf=self;
+    NSString *inputUID=self.selectedInputDeviceUID.length ? self.selectedInputDeviceUID : @"default";
+    NSError *inputError=nil;
+    _inputSubscription=[TX500RadioAudioInput.sharedInput subscribeToDeviceUID:inputUID sampleRate:FT8_SAMPLE_RATE framesPerBuffer:1200
+        handler:^(const float *samples, UInt32 count, const AudioTimeStamp *timestamp) {
+            TX500FT8AudioEngine *engine=weakSelf;
+            if(!engine || !engine.isMonitoring || !count || !samples) return;
+            [engine appendIncomingAudioSamples:samples count:count timestamp:timestamp];
+        } error:&inputError];
+    TX500RadioAudioStreamStatus *stream=_inputSubscription ? [TX500RadioAudioInput.sharedInput statusForDeviceUID:inputUID sampleRate:FT8_SAMPLE_RATE] : nil;
+    if(!stream.isOpen) {
+        // As before, a receive path that did not open is a failed start, with the reason named.
+        NSString *reason=inputError.localizedDescription ?: (stream.detail.length ? stream.detail : @"The radio input could not be opened.");
+        [self teardownAudioHardware];
+        NSString *message=[NSString stringWithFormat:@"Cannot open the selected radio audio devices: %@ Check the radio input and transmit output in Station.",reason];
+        if(error) *error=[NSError errorWithDomain:@"TX500AudioErrorDomain" code:1 userInfo:@{NSLocalizedDescriptionKey:message}];
+        if(self.logHandler) self.logHandler(message);
+        return NO;
+    }
     status=AudioQueueStart(_outputQueue,NULL);
     if(status!=noErr) return [self audioSetupFailed:status step:@"start the transmit queue" error:error];
     return YES;
 }
 
 - (void)teardownAudioHardware {
-    if (_inputQueue) {
-        AudioQueueStop(_inputQueue, true);
-        AudioQueueDispose(_inputQueue, true);
-        _inputQueue = NULL;
+    if (_inputSubscription) {
+        [TX500RadioAudioInput.sharedInput unsubscribe:_inputSubscription]; // returns after the last buffer
+        _inputSubscription = nil;
     }
     if (_outputQueue) {
         AudioQueueStop(_outputQueue, true);

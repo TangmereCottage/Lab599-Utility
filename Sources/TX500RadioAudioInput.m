@@ -334,6 +334,7 @@ static NSString *StreamName(TX500AudioStream *stream) { return [NSString stringW
     TX500RadioAudioStreamStatus *status = [TX500RadioAudioStreamStatus new];
     status.deviceUID = stream->_uid; status.sampleRate = stream->_rate;
     status.state = stream->_state; status.restartCount = stream->_restartCount; status.detail = stream->_detail ?: @"";
+    status.isOpen = stream->_token != nil;
     @synchronized (stream) {
         status.subscriberCount = stream->_subscribers.count;
         status.levelDb = stream->_anyAudio ? stream->_levelDb : -120.0;
