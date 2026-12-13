@@ -884,8 +884,14 @@ static inline BOOL ToolsIsCATSetCommand(NSString *cmd) {
 }
 
 static NSString *StudioTimestamp(NSDate *date) {
-    NSDateFormatter *formatter = [NSDateFormatter new];
-    formatter.dateFormat = @"yyyy-MM-dd HH:mm:ss";
+    // One formatter for the life of the app: creating one is slow, and the CAT monitor asks
+    // for a timestamp per line. Used on the main thread only.
+    static NSDateFormatter *formatter = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        formatter = [NSDateFormatter new];
+        formatter.dateFormat = @"yyyy-MM-dd HH:mm:ss";
+    });
     return [formatter stringFromDate:date ?: [NSDate date]];
 }
 
@@ -1186,10 +1192,24 @@ static NSString *StudioTimestamp(NSDate *date) {
         }
         if (!self.monitorRedrawPending) {
             self.monitorRedrawPending = YES;
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.16 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-                self.monitorRedrawPending = NO;
-                [self redrawMonitor:nil];
-            });
+            [self redrawMonitorWhenVisibleAfter:0.16];
+        }
+    });
+}
+
+// The monitor keeps collecting traffic while another screen is showing, but renders its text
+// only when it can be seen: rendering several hundred lines for every radio reply is costly.
+// While hidden, one cheap check twice a second notices when it is shown again.
+- (void)redrawMonitorWhenVisibleAfter:(NSTimeInterval)delay {
+    __weak typeof(self) weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        typeof(self) strongSelf = weakSelf;
+        if (!strongSelf) return;
+        if (strongSelf.monitorText.window && !strongSelf.monitorText.isHiddenOrHasHiddenAncestor) {
+            strongSelf.monitorRedrawPending = NO;
+            [strongSelf redrawMonitor:nil];
+        } else {
+            [strongSelf redrawMonitorWhenVisibleAfter:0.5];
         }
     });
 }

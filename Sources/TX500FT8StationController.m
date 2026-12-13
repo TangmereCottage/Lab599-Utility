@@ -440,6 +440,7 @@ static NSString * const kFT8CustomBandTitle = @"Custom…";
 @property (nonatomic, assign) BOOL hasPendingDIGGain;
 @property (nonatomic, assign) BOOL settingsWriteInFlight;
 @property (nonatomic, strong) TX500FT8SlotProgressView *slotProgressView;
+@property (nonatomic) int64_t slotTickDisplayKey; // what the last slot tick drew; see onSlotTick
 @property (nonatomic, strong) NSTextField *panUtcBadge;
 
 // Waterfall DSP & Palette Controls
@@ -715,7 +716,17 @@ static NSString * const kFT8CustomBandTitle = @"Custom…";
         (void)progress;
         typeof(self) strongSelf = weakSelf;
         if (!strongSelf) return;
-        [strongSelf refreshTransmitButtonState];
+        // The engine ticks every 10 ms to start transmissions on time. Everything below shows
+        // tenths of a second and a handful of states, so it is redrawn when one of those
+        // changes (ten times a second), not a hundred times a second.
+        TX500FT8AudioEngine *engine = strongSelf.audioEngine;
+        int64_t displayKey = ((int64_t)1 << 40) | ((int64_t)floor(slotSec * 10.0) << 12) | ((int64_t)(parity & 1) << 11) |
+            (engine.isTransmitting ? 1 << 0 : 0) | (engine.isTuning ? 1 << 1 : 0) | (engine.isTransmitArmed ? 1 << 2 : 0) |
+            (engine.isReceiveRecoveryPending ? 1 << 3 : 0) | (engine.isReceiveRecoveryStalled ? 1 << 4 : 0) |
+            (engine.isWaitingForAudioDevice ? 1 << 5 : 0) | (engine.isMonitoring ? 1 << 6 : 0) |
+            (engine.isSimulationMode ? 1 << 7 : 0) | (strongSelf.protocol == TX500_FT8_PROTOCOL_FT4 ? 1 << 8 : 0);
+        if (displayKey == strongSelf.slotTickDisplayKey) return;
+        strongSelf.slotTickDisplayKey = displayKey;
         strongSelf.slotProgressView.slotSecond = slotSec;
         strongSelf.slotProgressView.parity = parity;
         strongSelf.slotProgressView.isFT4 = (strongSelf.protocol == TX500_FT8_PROTOCOL_FT4);
