@@ -489,6 +489,13 @@ static NSInteger CWReceiveMode(NSString *command) {
     // A running Live Audio keeps its selection through a profile change; bring that along too,
     // so a later stop and start finds the device.
     if ([self.audioMonitorController.engine.selectedInputDeviceUID isEqualToString:oldInput]) self.audioMonitorController.engine.selectedInputDeviceUID = moved;
+    // FT8 too; if it is waiting for the device, the refresh lets it resume on the new ID.
+    TX500FT8AudioEngine *ft8 = self.ft8StationController.audioEngine;
+    if ([ft8.selectedInputDeviceUID isEqualToString:oldInput]) {
+        ft8.selectedInputDeviceUID = moved;
+        if ([profile[@"radioOutput"] isKindOfClass:NSString.class] && [profile[@"radioOutput"] length]) ft8.selectedOutputDeviceUID = profile[@"radioOutput"];
+        [ft8 refreshAudioDevices];
+    }
 }
 
 #pragma mark - Station Check

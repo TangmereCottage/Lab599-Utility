@@ -748,6 +748,23 @@ static NSString * const kFT8CustomBandTitle = @"Custom…";
         });
     };
 
+    // Sound device lost or back while monitoring: say so here, where the operator is looking.
+    self.audioEngine.onAudioRouteWaitingChanged = ^(BOOL waiting, NSString *message) {
+        dispatch_block_t update = ^{
+            typeof(self) strongSelf = weakSelf;
+            if (!strongSelf) return;
+            if (waiting) { // nothing automatic may try to transmit into a missing device
+                [strongSelf.autoEngine stopAutoCQ];
+                [strongSelf.autoEngine stopAutoHunter];
+                if (strongSelf.autoEngine.isQSOActive) [strongSelf.autoEngine abortQSO];
+            }
+            if (message.length) [strongSelf appendToQSOConsole:message];
+            [strongSelf refreshTransmitButtonState];
+            [strongSelf refreshAutoCQStatusLabel];
+        };
+        if (NSThread.isMainThread) update(); else dispatch_async(dispatch_get_main_queue(), update);
+    };
+
     // Transmit State Changed
     self.audioEngine.onTransmitStateChanged = ^(BOOL transmitting, NSString *txText) {
         typeof(self) strongSelf = weakSelf;
@@ -1642,9 +1659,11 @@ static NSString * const kFT8CustomBandTitle = @"Custom…";
     self.tuneButton.enabled = self.audioEngine.isTuning || (self.audioEngine.isMonitoring &&
         !self.audioEngine.isTransmitArmed && !self.autoEngine.isAutoCQActive &&
         !self.autoEngine.isAutoHunterActive && !self.autoEngine.isQSOActive && !self.audioEngine.isTransmitting &&
-        !self.audioEngine.isReceiveRecoveryPending && !self.audioEngine.isReceiveRecoveryStalled);
+        !self.audioEngine.isReceiveRecoveryPending && !self.audioEngine.isReceiveRecoveryStalled &&
+        !self.audioEngine.isWaitingForAudioDevice);
     NSString *state = self.audioEngine.isMonitoring ? @"Listening · TX disabled" : @"Stopped · TX disabled";
     NSColor *color = NSColor.secondaryLabelColor;
+    if (self.audioEngine.isWaitingForAudioDevice) { state = @"WAITING FOR RADIO AUDIO · sound device disconnected · resumes by itself"; color = NSColor.systemOrangeColor; }
     if (self.audioEngine.isTransmitArmed) state = @"TX enabled · waiting for the next slot";
     if (self.audioEngine.isTransmitting) { state = @"Transmitting · Halt TX to stop and keep listening"; color = NSColor.systemRedColor; }
     if (self.audioEngine.isTuning) { state = @"Tune carrier active · max 15 s · Stop Tone to finish"; color = NSColor.systemRedColor; }

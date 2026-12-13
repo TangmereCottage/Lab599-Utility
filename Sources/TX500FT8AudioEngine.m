@@ -125,6 +125,10 @@ static dispatch_queue_t TX500FT8DecodeQueue(void) {
     NSUInteger _receiveReleaseAttempt;
     double _lastInputCallbackMonotonic;
     NSUInteger _audioRecoveryGeneration;
+    // Monitoring without the sound device; see waitForAudioDeviceBecause:.
+    BOOL _waitingForAudioDevice;
+    double _audioLostMonotonic;
+    NSUInteger _audioWaitGeneration;
 }
 
 @property (nonatomic, assign, readwrite) float audioInputLevelDb;
@@ -146,6 +150,11 @@ static dispatch_queue_t TX500FT8DecodeQueue(void) {
 - (void)requestReceiveReleaseForGeneration:(NSUInteger)generation;
 - (void)finishReceiveTransitionAfterRecovery:(BOOL)recovered;
 - (void)verifyReceiveCaptureAfterRestart:(NSUInteger)generation restartedAt:(double)restartedAt;
+- (void)audioRouteIsPresent:(BOOL)present;
+- (void)waitForAudioDeviceBecause:(NSString *)reason;
+- (void)resumeAudioIfPossible;
+- (void)scheduleAudioResumeCheck:(NSUInteger)generation attempt:(NSUInteger)attempt;
+- (BOOL)selectedAudioRoutePresent;
 
 @end
 
@@ -375,8 +384,12 @@ static OSStatus FT8AudioHardwareDevicesListener(AudioObjectID inObjectID,
     if (self.isMonitoring) {
         if (_isSimulationMode) {
             [self teardownAudioHardware];
+            if (_waitingForAudioDevice) { // simulation needs no sound device
+                _waitingForAudioDevice = NO; ++_audioWaitGeneration;
+                if (self.onAudioRouteWaitingChanged) self.onAudioRouteWaitingChanged(NO, @"");
+            }
         } else {
-            if(![self setupAudioHardware:nil]) [self stopMonitoring];
+            if(![self setupAudioHardware:nil]) [self waitForAudioDeviceBecause:@"The radio audio could not be opened."];
         }
     }
 }
@@ -626,10 +639,10 @@ static OSStatus FT8AudioHardwareDevicesListener(AudioObjectID inObjectID,
         }
     }
 
-    if(self.isMonitoring && !self.isSimulationMode && (!selectedInValid || (self.preserveDeviceSelection && !selectedOutValid))) {
-        [self disarmTransmit]; [self stopTuneCarrier]; [self stopMonitoring];
-        if(self.logHandler) self.logHandler(@"Station audio device disconnected. Monitoring and transmission stopped.");
-    }
+    // A sound device that drops off USB ends transmission at once, but not monitoring: this
+    // interface can vanish for a few seconds on its own, and a stopped station that still looks
+    // active is the worst way to fail. Decoding resumes when the device is back.
+    [self audioRouteIsPresent:selectedInValid && (!self.preserveDeviceSelection || selectedOutValid)];
     if (self.onAudioDevicesChanged) {
         dispatch_async(dispatch_get_main_queue(), ^{
             if (self.onAudioDevicesChanged) self.onAudioDevicesChanged();
@@ -705,6 +718,7 @@ static OSStatus FT8AudioHardwareDevicesListener(AudioObjectID inObjectID,
 
     [self teardownAudioHardware];
     self.isMonitoring = NO;
+    _waitingForAudioDevice = NO; ++_audioWaitGeneration;
     [[TX500DisciplinedClock sharedClock] setCriticalTimingActive:NO];
 
     if (self.logHandler) {
@@ -723,6 +737,7 @@ static OSStatus FT8AudioHardwareDevicesListener(AudioObjectID inObjectID,
 }
 - (BOOL)setupAudioHardware:(NSError **)error {
     [self teardownAudioHardware];
+    if (self.audioHardwareSetupOverride) return self.audioHardwareSetupOverride(error);
     AudioStreamBasicDescription format={0};
     format.mSampleRate=FT8_SAMPLE_RATE; format.mFormatID=kAudioFormatLinearPCM;
     format.mFormatFlags=kAudioFormatFlagIsFloat|kAudioFormatFlagIsPacked;
@@ -786,9 +801,74 @@ static OSStatus FT8AudioHardwareDevicesListener(AudioObjectID inObjectID,
 
 - (void)restartAudioHardware {
     if (!self.isMonitoring) return;
-    if (!self.isSimulationMode) {
-        if(![self setupAudioHardware:nil]) [self stopMonitoring];
-    }
+    if (self.isSimulationMode || _waitingForAudioDevice) return; // waiting: the resume check reopens it
+    if(![self setupAudioHardware:nil]) [self waitForAudioDeviceBecause:@"The radio audio could not be reopened."];
+}
+
+#pragma mark - Sound device lost and found
+
+- (BOOL)isWaitingForAudioDevice { return _waitingForAudioDevice; }
+
+- (BOOL)selectedAudioRoutePresent {
+    NSString *input = _selectedInputDeviceUID, *output = _selectedOutputDeviceUID;
+    BOOL inputOK = NO, outputOK = NO;
+    for (NSDictionary *d in self.inputDevices) if ([d[@"uid"] isEqual:input] && ![d[@"uid"] isEqual:@"default"]) inputOK = YES;
+    for (NSDictionary *d in self.outputDevices) if ([d[@"uid"] isEqual:output]) outputOK = YES;
+    return inputOK && (!self.preserveDeviceSelection || outputOK);
+}
+
+// Called with every change of the system's device list.
+- (void)audioRouteIsPresent:(BOOL)present {
+    if (!self.isMonitoring || self.isSimulationMode) return;
+    if (!present) [self waitForAudioDeviceBecause:@"The radio's sound device disconnected."];
+    else if (_waitingForAudioDevice) [self resumeAudioIfPossible];
+}
+
+- (void)waitForAudioDeviceBecause:(NSString *)reason {
+    if (_waitingForAudioDevice || !self.isMonitoring) return;
+    // Set first: ending a transmission below restarts the audio, which must not happen now.
+    _waitingForAudioDevice = YES;
+    _audioLostMonotonic = [[TX500DisciplinedClock sharedClock] monotonicTime];
+    NSUInteger generation = ++_audioWaitGeneration;
+    [self disarmTransmit];   // also ends a transmission or a tune carrier and requests RX
+    [self stopTuneCarrier];
+    [self teardownAudioHardware];
+    _audioInputLevelDb = -80.0f;
+    NSString *message = [NSString stringWithFormat:@"[FT8 Audio] %@ Transmit is disarmed. Still monitoring: decoding resumes by itself when the device is back.", reason];
+    if (self.logHandler) self.logHandler(message);
+    if (self.onAudioRouteWaitingChanged) self.onAudioRouteWaitingChanged(YES, message);
+    [self scheduleAudioResumeCheck:generation attempt:0];
+}
+
+- (void)resumeAudioIfPossible {
+    if (!_waitingForAudioDevice || !self.isMonitoring || self.isSimulationMode) return;
+    // Not while the radio is still being returned to receive; the resume check comes back.
+    if (_isTransmitting || _isTuning || _receiveReleaseInProgress) return;
+    if (![self setupAudioHardware:nil]) return;
+    _waitingForAudioDevice = NO; ++_audioWaitGeneration;
+    [_rxBufferLock lock];
+    _rxBufferCount = 0;            // the rest of this slot is too short to decode
+    _rxBufferStartMonotonic = NAN;
+    [_rxBufferLock unlock];
+    double away = [[TX500DisciplinedClock sharedClock] monotonicTime] - _audioLostMonotonic;
+    NSString *message = [NSString stringWithFormat:@"[FT8 Audio] The radio's sound device is back after %.0f s. Decoding resumes with the next full slot. Transmit stays disarmed until you enable it again.", away];
+    if (self.logHandler) self.logHandler(message);
+    if (self.onAudioRouteWaitingChanged) self.onAudioRouteWaitingChanged(NO, message);
+}
+
+// The device list normally announces the return. This also covers a device that is present but
+// would not open, and a transmission that was still being released when the device came back.
+- (void)scheduleAudioResumeCheck:(NSUInteger)generation attempt:(NSUInteger)attempt {
+    __weak typeof(self) weakSelf = self;
+    double delay = attempt < 5 ? 2.0 : 10.0;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        typeof(self) strongSelf = weakSelf;
+        if (!strongSelf || generation != strongSelf->_audioWaitGeneration ||
+            !strongSelf->_waitingForAudioDevice || !strongSelf.isMonitoring) return;
+        if ([strongSelf selectedAudioRoutePresent]) [strongSelf resumeAudioIfPossible];
+        if (strongSelf->_waitingForAudioDevice && generation == strongSelf->_audioWaitGeneration)
+            [strongSelf scheduleAudioResumeCheck:generation attempt:attempt + 1];
+    });
 }
 
 - (double)currentSlotPeriod {
@@ -1164,6 +1244,12 @@ static OSStatus FT8AudioHardwareDevicesListener(AudioObjectID inObjectID,
 - (void)beginTransmission {
     @synchronized (self) {
         if (_isTuning) return;
+        if (_waitingForAudioDevice) { // no audio path to the radio: nothing may be keyed
+            self.isTransmitArmed = NO;
+            _autoParityLocked = -1;
+            if (self.logHandler) self.logHandler(@"[FT8 TX blocked] The radio's sound device is not connected.");
+            return;
+        }
         if (self.queuedTxMessage.length == 0 || _receiveReleaseInProgress) return;
         // Never transmit on the air without the operator's own callsign.
         if (!self.isSimulationMode && !self.hasOperatorCallsign) {
@@ -1693,6 +1779,10 @@ static OSStatus FT8AudioHardwareDevicesListener(AudioObjectID inObjectID,
 - (void)startTuneCarrier {
     @synchronized (self) {
         if (_isTuning || _isTransmitting) return;
+        if (_waitingForAudioDevice) {
+            if (self.logHandler) self.logHandler(@"[Tune blocked] The radio's sound device is not connected.");
+            return;
+        }
         if (!self.isSimulationMode && (self.dialFrequencyHz == 0 ||
             (self.requiresVerifiedCATDial && !self.catDialAndModeVerified))) {
             if (self.logHandler) self.logHandler(@"[Tune blocked] Radio dial frequency and DIG mode have not been verified over CAT.");

@@ -93,6 +93,13 @@ typedef NS_ENUM(NSInteger, TX500FT8SlotParity) {
 @property (nonatomic, copy, nullable) void (^onReceiveRecoveryStalled)(NSUInteger attempts);
 @property (nonatomic, copy, nullable) void (^onSpectrumUpdated)(const float *magnitudes, NSInteger count);
 @property (nonatomic, copy, nullable) void (^onAudioDevicesChanged)(void);
+// The radio's sound device dropped off (USB glitch, cable pulled) while monitoring. Monitoring
+// continues without audio, transmit is disarmed and stays disarmed, and decoding resumes by
+// itself when the device is back. `message` is one line for the operator.
+@property (nonatomic, assign, readonly) BOOL isWaitingForAudioDevice;
+@property (nonatomic, copy, nullable) void (^onAudioRouteWaitingChanged)(BOOL waiting, NSString *message);
+// Tests: stands in for opening the real audio devices.
+@property (nonatomic, copy, nullable) BOOL (^audioHardwareSetupOverride)(NSError **error);
 
 // Live Audio Input VU Meter (dB) & TX Auto-Level Gain
 @property (nonatomic, assign, readonly) float audioInputLevelDb; // -60.0 to 0.0 dB

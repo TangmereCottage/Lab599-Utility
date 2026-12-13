@@ -42,6 +42,12 @@ static NSUInteger CloudUploadCount(void) {
     @synchronized ([TX500CloudSyncEngine class]) { return CloudUploadCalls; }
 }
 
+@interface TX500FT8AudioEngine (AudioLossTestAccess)
+- (void)audioRouteIsPresent:(BOOL)present;
+- (void)restartAudioHardware;
+- (void)beginTransmission;
+@end
+
 @interface TX500FT8AudioEngine (WaterfallTestAccess)
 + (float)decodedDTForObservedStart:(double)observed slotStart:(double)slotStart slotPeriod:(double)period protocol:(tx500_ft8_protocol_t)protocol;
 - (void)appendIncomingAudioSamples:(const float *)samples count:(NSInteger)count timestamp:(const AudioTimeStamp *)timestamp;
@@ -1300,6 +1306,55 @@ int main(int argc, const char * argv[]) {
         AssertTrue([missingRoute.selectedInputDeviceUID isEqual:@"station-test-missing-input"], @"Missing FT8 input is never silently replaced");
         NSError *routeError=nil;
         AssertTrue(![missingRoute startMonitoring:&routeError] && routeError!=nil && !missingRoute.isMonitoring, @"Missing FT8 route blocks start with a useful error");
+        // The sound device drops off USB while monitoring: monitoring continues, transmit does not.
+        {
+            TX500FT8AudioEngine *lossy=[TX500FT8AudioEngine new];
+            lossy.isSimulationMode=NO; lossy.preserveDeviceSelection=YES;
+            lossy.selectedInputDeviceUID=@"loss-test-input"; lossy.selectedOutputDeviceUID=@"loss-test-output";
+            __block BOOL deviceOpens=YES; __block NSUInteger opens=0;
+            lossy.audioHardwareSetupOverride=^BOOL(NSError **error) { (void)error; opens++; return deviceOpens; };
+            NSMutableArray<NSString *> *lossEvents=[NSMutableArray array];
+            lossy.onAudioRouteWaitingChanged=^(BOOL waiting, NSString *message) { [lossEvents addObject:[NSString stringWithFormat:@"%d %@",waiting,message]]; };
+            NSMutableArray<NSNumber *> *lossPTT=[NSMutableArray array];
+            lossy.pttControlHandler=^BOOL(BOOL active) { [lossPTT addObject:@(active)]; return YES; };
+            [lossy setValue:@YES forKey:@"isMonitoring"]; // as after a successful start
+            lossy.isTransmitArmed=YES; lossy.queuedTxMessage=@"CQ K1ABC FN42";
+            [lossy audioRouteIsPresent:NO];
+            AssertTrue(lossy.isMonitoring && lossy.isWaitingForAudioDevice, @"A vanished sound device leaves FT8 monitoring and waiting, not stopped");
+            AssertTrue(!lossy.isTransmitArmed, @"A vanished sound device disarms transmit");
+            AssertTrue(lossEvents.count==1 && [lossEvents[0] hasPrefix:@"1 "] && [lossEvents[0] containsString:@"disconnected"], @"The page is told the device is gone");
+            [lossy audioRouteIsPresent:NO];
+            AssertTrue(lossEvents.count==1, @"A second report of the same loss says nothing new");
+            lossy.isTransmitArmed=YES; [lossy beginTransmission];
+            AssertTrue(!lossy.isTransmitting && !lossy.isTransmitArmed && ![lossPTT containsObject:@YES], @"Nothing is keyed while the sound device is missing");
+            [lossy startTuneCarrier];
+            AssertTrue(!lossy.isTuning && ![lossPTT containsObject:@YES], @"No tune carrier while the sound device is missing");
+            NSUInteger opensBefore=opens;
+            [lossy restartAudioHardware];
+            AssertTrue(opens==opensBefore && lossy.isMonitoring, @"While waiting, an audio restart neither opens devices nor stops monitoring");
+            // Back, but it will not open yet: still waiting.
+            deviceOpens=NO; [lossy audioRouteIsPresent:YES];
+            AssertTrue(lossy.isWaitingForAudioDevice && lossy.isMonitoring && opens==opensBefore+1, @"A device that is back but does not open keeps FT8 waiting");
+            // Back at the same ID.
+            deviceOpens=YES; [lossy audioRouteIsPresent:YES];
+            AssertTrue(!lossy.isWaitingForAudioDevice && lossy.isMonitoring, @"FT8 resumes when the sound device returns");
+            AssertTrue(!lossy.isTransmitArmed, @"Transmit stays disarmed after the device returns");
+            AssertTrue(lossEvents.count==2 && [lossEvents[1] hasPrefix:@"0 "] && [lossEvents[1] containsString:@"back"], @"The page is told the device is back");
+            // Gone again, back under a new ID (another USB socket).
+            [lossy audioRouteIsPresent:NO];
+            lossy.selectedInputDeviceUID=@"loss-test-input-moved"; lossy.selectedOutputDeviceUID=@"loss-test-output-moved";
+            [lossy audioRouteIsPresent:YES];
+            AssertTrue(!lossy.isWaitingForAudioDevice && lossy.isMonitoring && [lossy.selectedInputDeviceUID isEqual:@"loss-test-input-moved"], @"FT8 resumes on a device that returned under a new ID");
+            // A restart that cannot reopen the audio waits instead of stopping without a word.
+            deviceOpens=NO; [lossy restartAudioHardware];
+            AssertTrue(lossy.isMonitoring && lossy.isWaitingForAudioDevice, @"A failed audio restart waits for the device");
+            // Never returns: still waiting, still monitoring, until the operator stops it.
+            AssertTrue(lossy.isWaitingForAudioDevice && lossy.isMonitoring && !lossy.isTransmitArmed, @"A device that never returns leaves FT8 waiting with transmit off");
+            [lossy stopMonitoring];
+            AssertTrue(!lossy.isMonitoring && !lossy.isWaitingForAudioDevice, @"Stop ends the wait");
+            [lossy audioRouteIsPresent:YES];
+            AssertTrue(!lossy.isMonitoring && !lossy.isWaitingForAudioDevice, @"A device returning after Stop starts nothing");
+        }
         // The carrier watchdog must silence audio and send RX even while AppKit is blocked.
         TX500FT8AudioEngine *busyTune = [TX500FT8AudioEngine new];
         busyTune.isSimulationMode = NO;
