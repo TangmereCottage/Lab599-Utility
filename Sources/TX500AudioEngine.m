@@ -8,6 +8,7 @@
 //
 
 #import "TX500AudioEngine.h"
+#import "TX500RadioAudioInput.h"
 #import <math.h>
 #import <pthread.h>
 #import <time.h>
@@ -262,7 +263,7 @@ static void TX500ComputeFFT(const float *realIn, float *magnitudesOut, int n) {
     uint32_t _recordingHeaderCheckpointBytes;
     NSDate *_recordingStartTime;
 
-    AudioQueueBufferRef _inputBuffers[3];
+    TX500RadioAudioSubscription *_inputSubscription; // receive audio comes from the shared radio input
     AudioQueueBufferRef _outputBuffers[3];
 }
 
@@ -288,33 +289,17 @@ static void TX500ComputeFFT(const float *realIn, float *magnitudesOut, int n) {
 @property (nonatomic, assign, readwrite) NSTimeInterval recordingDuration;
 @property (nonatomic, assign, readwrite) int64_t recordingBytes;
 
-@property (nonatomic, assign) AudioQueueRef inputQueue;
 @property (nonatomic, assign) AudioQueueRef outputQueue;
 @property (nonatomic, assign) double sampleRate;
 
 @property (nonatomic, strong, nullable) NSTimer *metricsTimer;
 @property (nonatomic, strong, nullable) NSTimer *simulationTimer;
 
-- (void)processInputBuffer:(AudioQueueBufferRef)inBuffer;
 - (void)renderOutputBuffer:(AudioQueueBufferRef)outBuffer;
 
 @end
 
 // AudioQueue Callbacks
-static void TX500InputBufferCallback(void *inUserData,
-                                     AudioQueueRef inAQ,
-                                     AudioQueueBufferRef inBuffer,
-                                     const AudioTimeStamp *inStartTime,
-                                     UInt32 inNumPackets,
-                                     const AudioStreamPacketDescription *inPacketDesc) {
-    (void)inStartTime; (void)inNumPackets; (void)inPacketDesc;
-    TX500AudioEngine *engine = (__bridge TX500AudioEngine *)inUserData;
-    [engine processInputBuffer:inBuffer];
-    if (engine.isMonitoring && engine.inputQueue) {
-        AudioQueueEnqueueBuffer(inAQ, inBuffer, 0, NULL);
-    }
-}
-
 static void TX500OutputBufferCallback(void *inUserData,
                                       AudioQueueRef inAQ,
                                       AudioQueueBufferRef inBuffer) {
@@ -884,17 +869,6 @@ static OSStatus AudioMonitorHardwareDevicesListener(AudioObjectID inObjectID,
     pthread_mutex_unlock(&_ringMutex);
 
     // Audio format: 48000 Hz 32-bit Float
-    AudioStreamBasicDescription inFormat;
-    memset(&inFormat, 0, sizeof(inFormat));
-    inFormat.mSampleRate = self.sampleRate;
-    inFormat.mFormatID = kAudioFormatLinearPCM;
-    inFormat.mFormatFlags = kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked;
-    inFormat.mBytesPerPacket = 4;
-    inFormat.mFramesPerPacket = 1;
-    inFormat.mBytesPerFrame = 4;
-    inFormat.mChannelsPerFrame = 1; // Mono input from AD-508 / radio
-    inFormat.mBitsPerChannel = 32;
-
     AudioStreamBasicDescription outFormat;
     memset(&outFormat, 0, sizeof(outFormat));
     outFormat.mSampleRate = self.sampleRate;
@@ -908,44 +882,11 @@ static OSStatus AudioMonitorHardwareDevicesListener(AudioObjectID inObjectID,
 
     UInt32 bufferByteSize = (UInt32)(self.bufferSizeFrames * sizeof(float));
 
-    // 1. Create Input Queue
-    AudioQueueRef inQ = NULL;
-    OSStatus st = AudioQueueNewInput(&inFormat, TX500InputBufferCallback, (__bridge void *)self,
-                                     NULL, NULL, 0, &inQ);
-    if (st != noErr) {
-        if (error) {
-            *error = [NSError errorWithDomain:@"TX500AudioErrorDomain" code:st
-                                     userInfo:@{NSLocalizedDescriptionKey: [NSString stringWithFormat:@"Failed to create audio input queue (error %d). Check microphone permissions.", (int)st]}];
-        }
-        return NO;
-    }
-    self.inputQueue = inQ;
-
-    // Set Input Device
-    if (self.selectedInputDeviceUID && ![self.selectedInputDeviceUID isEqualToString:@"default"]) {
-        CFStringRef uidRef = (__bridge CFStringRef)self.selectedInputDeviceUID;
-        st=AudioQueueSetProperty(self.inputQueue, kAudioQueueProperty_CurrentDevice, &uidRef, sizeof(uidRef));
-        if(st!=noErr) { AudioQueueDispose(self.inputQueue,true); self.inputQueue=NULL;
-            if(error) *error=[NSError errorWithDomain:@"TX500AudioErrorDomain" code:st userInfo:@{NSLocalizedDescriptionKey:@"The selected receive input could not be opened."}]; return NO; }
-
-    }
-
-    // Allocate Input Buffers
-    for (int i = 0; i < 3; i++) {
-        AudioQueueBufferRef buf = NULL;
-        if (AudioQueueAllocateBuffer(self.inputQueue, bufferByteSize, &buf) == noErr) {
-            _inputBuffers[i] = buf;
-            AudioQueueEnqueueBuffer(self.inputQueue, buf, 0, NULL);
-        }
-    }
-
-    // 2. Create Output Queue
+    // Create the output queue (headphones or speakers)
     AudioQueueRef outQ = NULL;
-    st = AudioQueueNewOutput(&outFormat, TX500OutputBufferCallback, (__bridge void *)self,
+    OSStatus st = AudioQueueNewOutput(&outFormat, TX500OutputBufferCallback, (__bridge void *)self,
                              NULL, NULL, 0, &outQ);
     if (st != noErr) {
-        AudioQueueDispose(self.inputQueue, true);
-        self.inputQueue = NULL;
         if (error) {
             *error = [NSError errorWithDomain:@"TX500AudioErrorDomain" code:st
                                      userInfo:@{NSLocalizedDescriptionKey: [NSString stringWithFormat:@"Failed to create audio output queue (error %d).", (int)st]}];
@@ -958,7 +899,7 @@ static OSStatus AudioMonitorHardwareDevicesListener(AudioObjectID inObjectID,
     if (self.selectedOutputDeviceUID && ![self.selectedOutputDeviceUID isEqualToString:@"default"]) {
         CFStringRef uidRef = (__bridge CFStringRef)self.selectedOutputDeviceUID;
         st=AudioQueueSetProperty(self.outputQueue, kAudioQueueProperty_CurrentDevice, &uidRef, sizeof(uidRef));
-        if(st!=noErr) { AudioQueueDispose(self.inputQueue,true); self.inputQueue=NULL; AudioQueueDispose(self.outputQueue,true); self.outputQueue=NULL;
+        if(st!=noErr) { AudioQueueDispose(self.outputQueue,true); self.outputQueue=NULL;
             if(error) *error=[NSError errorWithDomain:@"TX500AudioErrorDomain" code:st userInfo:@{NSLocalizedDescriptionKey:@"The selected headphones could not be opened."}]; return NO; }
 
     }
@@ -975,21 +916,36 @@ static OSStatus AudioMonitorHardwareDevicesListener(AudioObjectID inObjectID,
         }
     }
 
-    // Start Queues. A queue that fails to start must not be reported as
-    // monitoring: the result would be a "started" message and silence.
-    st = AudioQueueStart(self.inputQueue, NULL);
-    NSString *failedStart = st != noErr ? @"receive input" : nil;
-    if (st == noErr) {
-        st = AudioQueueStart(self.outputQueue, NULL);
-        if (st != noErr) failedStart = @"headphones output";
-    }
-    if (failedStart) {
-        AudioQueueDispose(self.inputQueue, true); self.inputQueue = NULL;
+    // Start the output queue. One that fails to start must not be reported as monitoring: the
+    // result would be a "started" message and silence.
+    st = AudioQueueStart(self.outputQueue, NULL);
+    if (st != noErr) {
         AudioQueueDispose(self.outputQueue, true); self.outputQueue = NULL;
         if (error) {
             *error = [NSError errorWithDomain:@"TX500AudioErrorDomain" code:st
-                                     userInfo:@{NSLocalizedDescriptionKey: [NSString stringWithFormat:@"The %@ could not be started (error %@). Check the audio devices in Station Profiles.", failedStart, TX500AudioStatusDescription(st)]}];
+                                     userInfo:@{NSLocalizedDescriptionKey: [NSString stringWithFormat:@"The headphones output could not be started (error %@). Check the audio devices in Station.", TX500AudioStatusDescription(st)]}];
         }
+        return NO;
+    }
+
+    // Receive audio comes from the shared radio input. It owns the device: it reopens the stream
+    // when audio stops arriving and picks the device up again after a replug, with this
+    // subscription still in place.
+    __weak typeof(self) weakSelf = self;
+    NSError *inputError = nil;
+    _inputSubscription = [TX500RadioAudioInput.sharedInput subscribeToDeviceUID:self.selectedInputDeviceUID
+        sampleRate:self.sampleRate framesPerBuffer:(UInt32)self.bufferSizeFrames
+        handler:^(const float *samples, UInt32 count, const AudioTimeStamp *timestamp) {
+            (void)timestamp;
+            typeof(self) strongSelf = weakSelf;
+            if (!strongSelf || !strongSelf.isMonitoring) return;
+            strongSelf->_lastInputCallbackTime = TX500AudioUptime();
+            [strongSelf processRawAudioSamples:samples count:(NSInteger)count];
+        } error:&inputError];
+    if (!_inputSubscription) {
+        AudioQueueStop(self.outputQueue, true);
+        AudioQueueDispose(self.outputQueue, true); self.outputQueue = NULL;
+        if (error) *error = inputError ?: [NSError errorWithDomain:@"TX500AudioErrorDomain" code:1 userInfo:@{NSLocalizedDescriptionKey:@"The selected receive input could not be opened."}];
         return NO;
     }
 
@@ -1010,10 +966,9 @@ static OSStatus AudioMonitorHardwareDevicesListener(AudioObjectID inObjectID,
     [self.metricsTimer invalidate];
     self.metricsTimer = nil;
 
-    if (self.inputQueue) {
-        AudioQueueStop(self.inputQueue, true);
-        AudioQueueDispose(self.inputQueue, true);
-        self.inputQueue = NULL;
+    if (_inputSubscription) {
+        [TX500RadioAudioInput.sharedInput unsubscribe:_inputSubscription]; // returns after the last buffer
+        _inputSubscription = nil;
     }
 
     if (self.outputQueue) {
@@ -1042,12 +997,12 @@ static OSStatus AudioMonitorHardwareDevicesListener(AudioObjectID inObjectID,
     if (!self.isMonitoring || _stallRecoveryScheduled) return;
     double now = TX500AudioUptime();
     if (now - _monitoringStartedTime < 3.0) return; // let a fresh start settle
-    double inputGap = now - _lastInputCallbackTime, outputGap = now - _lastOutputCallbackTime;
-    if (inputGap < 2.0 && outputGap < 2.0) return;
+    // Receive audio is watched and reopened by the shared radio input, without stopping this
+    // engine. Only the output queue is this engine's own to guard.
+    double outputGap = now - _lastOutputCallbackTime;
+    if (outputGap < 2.0) return;
 
-    NSString *what = inputGap >= 2.0
-        ? [NSString stringWithFormat:@"no audio arrived from the radio input for %.1f s", inputGap]
-        : [NSString stringWithFormat:@"nothing was played to the output for %.1f s", outputGap];
+    NSString *what = [NSString stringWithFormat:@"nothing was played to the output for %.1f s", outputGap];
     // At most three reconnects a minute, so a device that is really gone
     // ends in a clear stop instead of an endless restart loop.
     if (now - _autoRestartWindowStart > 60.0) { _autoRestartWindowStart = now; _autoRestartsInWindow = 0; }
@@ -1086,13 +1041,6 @@ static OSStatus AudioMonitorHardwareDevicesListener(AudioObjectID inObjectID,
 }
 
 #pragma mark - Real-Time Audio DSP Processing
-
-- (void)processInputBuffer:(AudioQueueBufferRef)inBuffer {
-    _lastInputCallbackTime = TX500AudioUptime();
-    const float *inputSamples = (const float *)inBuffer->mAudioData;
-    NSInteger numFrames = inBuffer->mAudioDataByteSize / sizeof(float);
-    [self processRawAudioSamples:inputSamples count:numFrames];
-}
 
 - (void)processRawAudioSamples:(const float *)inputSamples count:(NSInteger)numFrames {
     if (numFrames <= 0) return;

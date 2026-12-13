@@ -58,6 +58,12 @@ typedef NS_ENUM(NSInteger, TX500AudioStreamState) {
                                                          error:(NSError **)error;
 - (void)unsubscribe:(TX500RadioAudioSubscription *)subscription;
 
+// The same physical device is now known under another ID (the radio's interface moved to
+// another USB socket, or came back under another name). Every stream on the old ID carries on
+// with the new one, subscribers included; they do not subscribe again. The caller decides that
+// the two IDs are the same device; this class never guesses.
+- (void)deviceUID:(NSString *)oldUID isNowUID:(NSString *)newUID;
+
 - (NSArray<TX500RadioAudioStreamStatus *> *)streamStatuses;
 - (nullable TX500RadioAudioStreamStatus *)statusForDeviceUID:(NSString *)uid sampleRate:(double)sampleRate;
 

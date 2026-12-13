@@ -483,7 +483,12 @@ static NSInteger CWReceiveMode(NSString *command) {
         [self appendLog:[NSString stringWithFormat:@"The radio's sound device is in another USB socket, but the station profile could not be updated: %@ Choose the radio's input on the Station page.", failure.localizedDescription ?: @"unknown reason"]];
         return;
     }
-    [self appendLog:@"The radio's sound device is in another USB socket than last time. The station profile now points at it; nothing needs choosing again."];
+    [self appendLog:@"The radio's sound device has a new ID (another USB socket, or its name was read differently). The station profile now points at it; nothing needs choosing again."];
+    // Anything already listening carries on with the device under its new ID.
+    [TX500RadioAudioInput.sharedInput deviceUID:oldInput isNowUID:moved];
+    // A running Live Audio keeps its selection through a profile change; bring that along too,
+    // so a later stop and start finds the device.
+    if ([self.audioMonitorController.engine.selectedInputDeviceUID isEqualToString:oldInput]) self.audioMonitorController.engine.selectedInputDeviceUID = moved;
 }
 
 #pragma mark - Station Check

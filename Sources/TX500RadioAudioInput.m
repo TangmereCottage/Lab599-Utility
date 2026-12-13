@@ -111,7 +111,7 @@ static void TX500AudioQueueCaptureInput(void *userData, AudioQueueRef queue, Aud
     NSUInteger _generation;
     TX500AudioStreamState _state;
     NSString *_detail;
-    double _openedAt, _lastAudioAt, _levelDb;
+    double _openedAt, _lastAudioAt, _levelDb, _power;
     BOOL _anyAudio, _sawAbsent;
     NSUInteger _restartCount, _presentChecks;
     NSMutableArray<NSNumber *> *_recentReopens;
@@ -166,12 +166,17 @@ static NSString *StreamName(TX500AudioStream *stream) { return [NSString stringW
      delivered:(const float *)samples count:(UInt32)count timestamp:(const AudioTimeStamp *)timestamp {
     double sum = 0;
     for (UInt32 i = 0; i < count; i++) sum += (double)samples[i] * (double)samples[i];
-    double level = (count && sum > 0) ? MAX(-120.0, 10.0 * log10(sum / (double)count)) : -120.0;
+    double power = count ? sum / (double)count : 0.0;
     double now = self.clock();
     NSArray<TX500RadioAudioSubscription *> *subscribers;
     @synchronized (stream) {
         if (generation != stream->_generation) return; // a buffer from a queue that has been replaced
-        stream->_lastAudioAt = now; stream->_anyAudio = YES; stream->_levelDb = level;
+        // The level is averaged over about a fifth of a second, so it reads the same whether the
+        // buffers are 5 ms or 100 ms long.
+        double weight = stream->_anyAudio ? MIN(1.0, ((double)count / stream->_rate) / 0.2) : 1.0;
+        stream->_power += weight * (power - stream->_power);
+        stream->_levelDb = stream->_power > 0 ? MAX(-120.0, 10.0 * log10(stream->_power)) : -120.0;
+        stream->_lastAudioAt = now; stream->_anyAudio = YES;
         subscribers = stream->_subscribers;
     }
     for (TX500RadioAudioSubscription *subscription in subscribers) subscription.handler(samples, count, timestamp);
@@ -183,7 +188,7 @@ static NSString *StreamName(TX500AudioStream *stream) { return [NSString stringW
 // watchdog tries again within its budget.
 - (void)open:(TX500AudioStream *)stream now:(double)now {
     NSUInteger generation;
-    @synchronized (stream) { generation = ++stream->_generation; stream->_anyAudio = NO; stream->_levelDb = -120.0; }
+    @synchronized (stream) { generation = ++stream->_generation; stream->_anyAudio = NO; stream->_levelDb = -120.0; stream->_power = 0; }
     stream->_openedAt = now;
     stream->_state = TX500AudioStreamRunning;
     __weak typeof(self) weakSelf = self;
@@ -225,6 +230,7 @@ static NSString *StreamName(TX500AudioStream *stream) { return [NSString stringW
     TX500RadioAudioSubscription *subscription = [TX500RadioAudioSubscription new];
     subscription.deviceUID = uid; subscription.sampleRate = sampleRate; subscription.handler = handler;
     NSMutableArray<NSString *> *lines = [NSMutableArray array];
+    id tokenToClose = nil;
     @synchronized (self) {
         NSString *key = StreamKey(uid, sampleRate);
         TX500AudioStream *stream = _streams[key];
@@ -244,9 +250,18 @@ static NSString *StreamName(TX500AudioStream *stream) { return [NSString stringW
                 [lines addObject:[NSString stringWithFormat:@"%@ is not present; waiting for it.", uid]];
             }
         }
+        else if (frames && frames < stream->_frames && stream->_state == TX500AudioStreamRunning) {
+            // A consumer that needs shorter buffers (lower delay) than the stream delivers: reopen
+            // it with those. Everyone gets the shorter buffers; no consumer depends on long ones.
+            stream->_frames = frames;
+            @synchronized (stream) { stream->_generation++; }
+            tokenToClose = stream->_token; stream->_token = nil;
+            [self reopen:stream now:self.clock() counted:NO];
+        }
         @synchronized (stream) { stream->_subscribers = [stream->_subscribers arrayByAddingObject:subscription]; }
         [self startTimerIfNeeded];
     }
+    if (tokenToClose) [_backend close:tokenToClose];
     [self post:lines changed:YES];
     return subscription;
 }
@@ -275,6 +290,42 @@ static NSString *StreamName(TX500AudioStream *stream) { return [NSString stringW
     // Closing waits for the audio thread, which must never be waited for under the lock.
     if (tokenToClose) [_backend close:tokenToClose];
     [self post:@[] changed:YES];
+}
+
+- (void)deviceUID:(NSString *)oldUID isNowUID:(NSString *)newUID {
+    if (!oldUID.length || !newUID.length || [oldUID isEqualToString:newUID]) return;
+    double now = self.clock();
+    NSMutableArray *tokensToClose = [NSMutableArray array];
+    NSMutableArray<NSString *> *lines = [NSMutableArray array];
+    @synchronized (self) {
+        for (TX500AudioStream *stream in _streams.allValues) {
+            if (![stream->_uid isEqualToString:oldUID]) continue;
+            NSArray<TX500RadioAudioSubscription *> *subscribers;
+            @synchronized (stream) { stream->_generation++; subscribers = stream->_subscribers; }
+            if (stream->_token) { [tokensToClose addObject:stream->_token]; stream->_token = nil; }
+            [_streams removeObjectForKey:StreamKey(oldUID, stream->_rate)];
+            for (TX500RadioAudioSubscription *subscription in subscribers) subscription.deviceUID = newUID;
+            TX500AudioStream *already = _streams[StreamKey(newUID, stream->_rate)];
+            if (already) {
+                // Someone already listens to the new ID at this rate: join them.
+                @synchronized (already) { already->_subscribers = [already->_subscribers arrayByAddingObjectsFromArray:subscribers]; }
+                @synchronized (stream) { stream->_subscribers = @[]; }
+            } else {
+                stream->_uid = [newUID copy];
+                stream->_presentChecks = 0; stream->_sawAbsent = NO;
+                _streams[StreamKey(newUID, stream->_rate)] = stream;
+                if ([_backend deviceIsPresent:newUID]) {
+                    [self reopen:stream now:now counted:NO];
+                } else {
+                    stream->_state = TX500AudioStreamWaitingForDevice;
+                    stream->_detail = @"The sound device is not present.";
+                }
+            }
+            [lines addObject:[NSString stringWithFormat:@"the sound device has a new ID; %.0f kHz listening continues on %@.", stream->_rate / 1000.0, newUID]];
+        }
+    }
+    for (id token in tokensToClose) [_backend close:token];
+    if (lines.count) [self post:lines changed:YES];
 }
 
 #pragma mark Status
