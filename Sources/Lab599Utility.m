@@ -21,6 +21,7 @@
 #import "TX500VoiceKeyerController.h"
 #import "TX500StationController.h"
 #import "TX500RigctlServer.h"
+#import "TX500WinlinkController.h"
 #import "TX500DXClusterController.h"
 #import "TX500SSTVStationController.h"
 #import "TX500PSKReporter.h"
@@ -292,6 +293,7 @@ static void dumpViewTree(NSView *v, int depth, NSMutableString *outStr) {
 @property(nonatomic) BOOL voiceOwnsRadio;
 @property(nonatomic, strong) TX500StationCore *stationCore;
 @property(nonatomic, strong) TX500RigctlServer *rigControlServer;
+@property(nonatomic, strong) TX500WinlinkController *winlinkController;
 @property(nonatomic, strong) NSMenuItem *rigControlMenuItem;
 @property(nonatomic, strong) TX500StationController *stationController;
 @property(nonatomic, strong) TX500DXClusterController *clusterController;
@@ -532,7 +534,7 @@ static NSInteger CWReceiveMode(NSString *command) {
 // The screen still showing (the sidebar marks it); before the first screen, the radio owner's.
 - (NSInteger)operationOnScreen {
     for (TX500SidebarButton *btn in self.sidebarItems) if (btn.isSelected) return btn.operationTag;
-    NSDictionary *tabs=@{@"CW":@10,@"Digital":@12,@"Audio":@11,@"Voice":@14};
+    NSDictionary *tabs=@{@"CW":@10,@"Digital":@12,@"Audio":@11,@"Voice":@14,@"Winlink":@20};
     return [tabs[self.stationCore.owner ?: @""] integerValue] ?: 15;
 }
 
@@ -757,7 +759,7 @@ static NSInteger CWReceiveMode(NSString *command) {
 
     // Setup legacy operation picker for CLI arguments and underlying state
     self.operationPicker = [NSSegmentedControl segmentedControlWithLabels:@[
-        @"Firmware Update", @"Time Sync", @"Telemetry", @"Radio Screen", @"CAT Studio", @"Settings", @"Memory", @"CAT Connection", @"Documentation", @"Feedback & Suggestion", @"CW Station", @"Live Audio", @"FT8 / FT4 Digital", @"Logbook & Cloud", @"Voice Keyer", @"Station", @"DX Cluster", @"Help", @"SSTV", @"Radio Mod"
+        @"Firmware Update", @"Time Sync", @"Telemetry", @"Radio Screen", @"CAT Studio", @"Settings", @"Memory", @"CAT Connection", @"Documentation", @"Feedback & Suggestion", @"CW Station", @"Live Audio", @"FT8 / FT4 Digital", @"Logbook & Cloud", @"Voice Keyer", @"Station", @"DX Cluster", @"Help", @"SSTV", @"Radio Mod", @"Winlink"
     ] trackingMode:NSSegmentSwitchTrackingSelectOne target:self action:@selector(operationChanged:)];
     self.operationPicker.selectedSegment = 0;
     self.operationPicker.hidden = YES;
@@ -870,8 +872,10 @@ static NSInteger CWReceiveMode(NSString *command) {
     TX500SidebarButton *btnVoice = [[TX500SidebarButton alloc] initWithTitle:@"Voice Keyer" iconName:@"mic.badge.plus" tag:14 target:self action:@selector(sidebarItemClicked:)];
     TX500SidebarButton *btnSSTV = [[TX500SidebarButton alloc] initWithTitle:@"SSTV" iconName:@"photo.on.rectangle" tag:18 target:self action:@selector(sidebarItemClicked:)];
 
+    TX500SidebarButton *btnWinlink = [[TX500SidebarButton alloc] initWithTitle:@"Winlink / VARA" iconName:@"envelope" tag:20 target:self action:@selector(sidebarItemClicked:)];
+
     [self.sidebarItems addObjectsFromArray:@[
-        btnFw, btnTime, btnTelemetry, btnScreen, btnCat, btnSettings, btnMemory, btnDriver, btnDocs, btnHelp, btnFeedback, btnCW, btnAudio, btnFT8, btnLogbook, btnVoice, btnStation, btnCluster, btnSSTV
+        btnFw, btnTime, btnTelemetry, btnScreen, btnCat, btnSettings, btnMemory, btnDriver, btnDocs, btnHelp, btnFeedback, btnCW, btnAudio, btnFT8, btnLogbook, btnVoice, btnStation, btnCluster, btnSSTV, btnWinlink
     ]];
 
     for (TX500SidebarButton *b in self.sidebarItems) {
@@ -896,7 +900,7 @@ static NSInteger CWReceiveMode(NSString *command) {
     NSStackView *sidebarStack = [NSStackView stackViewWithViews:@[
         brandHeaderStack,
         makeSectionHeader(@"RADIO & LIVE"),
-        btnStation, btnCluster, btnFT8, btnSSTV, btnCW, btnVoice, btnAudio, btnLogbook, btnScreen, btnTelemetry, btnCat,
+        btnStation, btnCluster, btnFT8, btnWinlink, btnSSTV, btnCW, btnVoice, btnAudio, btnLogbook, btnScreen, btnTelemetry, btnCat,
         makeSectionHeader(@"CONFIGURATION"),
         btnTime, btnSettings, btnMemory,
         makeSectionHeader(@"FIRMWARE & CONNECTION"),
@@ -1260,6 +1264,7 @@ static NSInteger CWReceiveMode(NSString *command) {
     __weak AppDelegate *weakSelf = self;
     self.stationCore=[TX500StationCore new];
     self.rigControlServer=[[TX500RigctlServer alloc] initWithCore:self.stationCore];
+    self.rigControlServer.controlOwners=@[@"Winlink",@"Station"];
     self.rigControlServer.logHandler=^(NSString *message) { [weakSelf appendLog:message]; };
     if([NSUserDefaults.standardUserDefaults boolForKey:kRigControlEnabledKey]) [self startRigControlServer];
     (void)TX500StationStore.sharedStore;
@@ -1532,6 +1537,24 @@ static NSInteger CWReceiveMode(NSString *command) {
     self.sstvController.logHandler = ^(NSString *message) { [weakSelf appendLog:message]; };
     self.sstvController.view.hidden = YES;
 
+    self.winlinkController = [TX500WinlinkController new];
+    self.winlinkController.logHandler = ^(NSString *message) { [weakSelf appendLog:message]; };
+    self.winlinkController.myCallsignProvider = ^NSString * {
+        NSString *call = TX500StationStore.sharedStore.activeProfile[@"call"];
+        return [call isKindOfClass:NSString.class] && call.length ? call : nil;
+    };
+    self.winlinkController.myGridProvider = ^NSString * {
+        NSString *grid = TX500StationStore.sharedStore.activeProfile[@"grid"];
+        return [grid isKindOfClass:NSString.class] && grid.length ? grid : nil;
+    };
+    // The modem keys and tunes through the rig-control endpoint; it runs for the page even when
+    // the File-menu switch for other apps is off (loopback only either way).
+    self.winlinkController.rigControlPortProvider = ^uint16_t {
+        if(!weakSelf.rigControlServer.isRunning && ![weakSelf startRigControlServer]) return 0;
+        return weakSelf.rigControlServer.port;
+    };
+    self.winlinkController.view.hidden = YES;
+
     self.modController = [TX500ModController new];
     self.modController.selectedPortProvider = ^NSString * {
         return weakSelf.hasPorts ? weakSelf.portMenu.selectedItem.title : nil;
@@ -1606,7 +1629,7 @@ static NSInteger CWReceiveMode(NSString *command) {
 
     NSStackView *featureStack = [NSStackView stackViewWithViews:@[
         fileRow, self.radioPreviewBox, self.powerSafetyBox, timeRow,
-        self.audioMonitorController.view, self.cwStationController.view, self.ft8StationController.view, self.sstvController.view, self.voiceKeyerController.view, self.stationController.view, self.clusterController.view, self.logbookController.view, self.telemetryController.view, self.screenController.view,
+        self.audioMonitorController.view, self.cwStationController.view, self.ft8StationController.view, self.sstvController.view, self.winlinkController.view, self.voiceKeyerController.view, self.stationController.view, self.clusterController.view, self.logbookController.view, self.telemetryController.view, self.screenController.view,
         self.tools.view, self.modController.view,
         self.driverController.view, self.docsController.view, self.helpController.view, self.feedbackController.view,
         self.progressBar, self.statusLabel,
@@ -1634,6 +1657,7 @@ static NSInteger CWReceiveMode(NSString *command) {
         self.cwStationController.view,
         self.ft8StationController.view,
         self.sstvController.view,
+        self.winlinkController.view,
         self.voiceKeyerController.view,
         self.stationController.view,
         self.clusterController.view,
@@ -2439,9 +2463,12 @@ static NSInteger CWReceiveMode(NSString *command) {
     BOOL isHelp=(operation==17);
     BOOL isSSTV=(operation==18);
     BOOL isMod=(operation==19);
+    BOOL isWinlink=(operation==20);
     BOOL leavingVoice=!isVoice && self.voiceOwnsRadio;
     BOOL exclusive=isFW || isSync || isScreen || isTools || isMod;
-    NSString *desired=isVoice?@"Voice":isCWStation?@"CW":isFT8?@"Digital":isAudio?@"Audio":@"Station";
+    NSString *desired=isVoice?@"Voice":isCWStation?@"CW":isFT8?@"Digital":isAudio?@"Audio":isWinlink?@"Winlink":@"Station";
+    // The VARA modem only runs on its own page: it shares the radio's audio device and PTT with the others.
+    if(!isWinlink) [self.winlinkController stopModem];
     // Station / logbook / telemetry may inspect a running digital station, but
     // cannot retune it. Switching operating modes explicitly stops the old one.
     // SSTV only listens (shared audio input; CAT reads of the frequency on Listen, at its notices and when a picture ends): it never retunes
@@ -2473,6 +2500,8 @@ static NSInteger CWReceiveMode(NSString *command) {
     self.stationController.view.hidden=!isStation;
     self.clusterController.view.hidden=!isCluster;
     self.sstvController.view.hidden=!isSSTV;
+    self.winlinkController.view.hidden=!isWinlink;
+    if(isWinlink) [self.winlinkController activate];
     if(isCluster) [self.clusterController activate];
     if(isSSTV) [self.sstvController activate];
     if(isVoice) [self.voiceKeyerController activate];
@@ -2505,7 +2534,8 @@ static NSInteger CWReceiveMode(NSString *command) {
             @16: @"DX Cluster · Discovery & Contact History",
             @17: @"Help · Using Lab599 Utility",
             @18: @"SSTV · Receive Pictures (off by default)",
-            @19: @"Radio Mod Studio · Guided Coverage Setup"
+            @19: @"Radio Mod Studio · Guided Coverage Setup",
+            @20: @"Winlink / VARA · Radio Email Modem"
         };
     });
     self.sectionTitleLabel.stringValue = titles[@(operation)] ?: @"Lab599 Utility";
@@ -2528,7 +2558,7 @@ static NSInteger CWReceiveMode(NSString *command) {
     (void)ft8Active;
     [self updateConnectionStatusBar];
 
-    self.cardSpacer.hidden = isCluster || isStation || isVoice || isFT8 || isSSTV || isMod || isCWStation || isAudio || isLogbook || isTelemetry || isScreen || isHelp;
+    self.cardSpacer.hidden = isCluster || isStation || isVoice || isFT8 || isSSTV || isWinlink || isMod || isCWStation || isAudio || isLogbook || isTelemetry || isScreen || isHelp;
 
     self.telemetryController.view.hidden = !isTelemetry;
     self.screenController.view.hidden = !isScreen;
@@ -2669,8 +2699,8 @@ static NSInteger CWReceiveMode(NSString *command) {
     self.updateButton.keyEquivalent = isFW ? @"\r" : @"";
     self.syncButton.keyEquivalent = isSync ? @"\r" : @"";
     self.progressBar.doubleValue = 0;
-    self.progressBar.hidden = (isCluster || isStation || isVoice || isMod || isTelemetry || isScreen || isFeedback || isDriver || isCWStation || isAudio || isFT8 || isLogbook || isHelp);
-    self.statusLabel.hidden = (isCluster || isStation || isVoice || isMod || isTelemetry || isScreen || isFeedback || isDriver || isCWStation || isAudio || isFT8 || isLogbook || isHelp);
+    self.progressBar.hidden = (isWinlink || isCluster || isStation || isVoice || isMod || isTelemetry || isScreen || isFeedback || isDriver || isCWStation || isAudio || isFT8 || isLogbook || isHelp);
+    self.statusLabel.hidden = (isWinlink || isCluster || isStation || isVoice || isMod || isTelemetry || isScreen || isFeedback || isDriver || isCWStation || isAudio || isFT8 || isLogbook || isHelp);
 
     CGFloat availW = self.mainScrollView.contentView.bounds.size.width;
     self.instructions.preferredMaxLayoutWidth = (availW > 300.0) ? (availW - 4.0) : 720.0;
@@ -2732,7 +2762,7 @@ static NSInteger CWReceiveMode(NSString *command) {
         self.instructions.hidden = YES;
         self.statusLabel.stringValue = @"Ready: Enter callsign to lookup operator details, or log contacts with 'Log QSO ↵' (Enter).";
     }
-    self.instructions.hidden = (isFT8 || isLogbook || operation == 4);
+    self.instructions.hidden = (isFT8 || isLogbook || isWinlink || operation == 4);
     // Hidden station panels must not impose their minimum width on the active panel.
     for (NSLayoutConstraint *width in self.featureWidthConstraints) {
         width.active = !((NSView *)width.firstItem).hidden;
@@ -4767,7 +4797,8 @@ static NSInteger CWReceiveMode(NSString *command) {
         [self appendLog:[NSString stringWithFormat:@"Rig control for other apps is off: %@",failure.localizedDescription ?: @"the listener could not start."]];
         return NO;
     }
-    [self appendLog:[NSString stringWithFormat:@"Rig control for other apps is on at 127.0.0.1:%u (this Mac only). Tuning and PTT are accepted on the Station, Logbook and DX Cluster screens.",(unsigned)self.rigControlServer.port]];
+    [self appendLog:[NSString stringWithFormat:@"Rig control for other apps is on at 127.0.0.1:%u (this Mac only). Tuning and PTT are accepted on the Station, Logbook, DX Cluster and Winlink screens.",(unsigned)self.rigControlServer.port]];
+    self.rigControlMenuItem.state = NSControlStateValueOn;
     return YES;
 }
 - (void)toggleRigControlServer:(id)sender {
@@ -4779,6 +4810,7 @@ static NSInteger CWReceiveMode(NSString *command) {
     self.rigControlMenuItem.state = enable ? NSControlStateValueOn : NSControlStateValueOff;
 }
 - (void)applicationWillTerminate:(NSNotification *)notification {
+    [self.winlinkController stopModem];
     [self.rigControlServer stop];
     [Lab599FamilyFleet.sharedFleet stop];
     (void)notification;

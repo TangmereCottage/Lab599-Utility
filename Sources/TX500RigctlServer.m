@@ -45,7 +45,7 @@ static NSInteger TX500RigctlModeNumber(NSString *name) {
 }
 - (instancetype)initWithCore:(TX500StationCore *)core {
     if((self=[super init])) {
-        _core=core; _listenFD=-1; _keyedClient=-1; _controlOwner=@"Station";
+        _core=core; _listenFD=-1; _keyedClient=-1; _controlOwners=@[@"Station"];
         _clients=[NSMutableSet set];
         _acceptQueue=dispatch_queue_create("com.lab599.rigctl.accept", DISPATCH_QUEUE_SERIAL);
         _clientQueue=dispatch_queue_create("com.lab599.rigctl.clients", DISPATCH_QUEUE_CONCURRENT);
@@ -55,6 +55,11 @@ static NSInteger TX500RigctlModeNumber(NSString *name) {
 - (void)dealloc { if(_acceptSource) dispatch_source_cancel(_acceptSource); }
 - (BOOL)isRunning { @synchronized(self) { return _listenFD>=0; } }
 - (uint16_t)port { @synchronized(self) { return _port; } }
+- (NSString *)activeOwner {
+    NSArray<NSString *> *owners=self.controlOwners; NSString *current=_core.owner;
+    if(current.length && [owners containsObject:current]) return current;
+    return owners.firstObject ?: @"Station";
+}
 - (void)log:(NSString *)message {
     void (^handler)(NSString *)=self.logHandler;
     if(handler) dispatch_async(dispatch_get_main_queue(), ^{ handler(message); });
@@ -170,7 +175,7 @@ static NSInteger TX500RigctlModeNumber(NSString *name) {
     if(!wasKeyed || !_core.ownsTX) return;
     // The program that keyed the radio went away without unkeying: never leave the carrier up.
     NSError *failure=nil;
-    BOOL released=[_core transmit:NO owner:self.controlOwner error:&failure];
+    BOOL released=[_core transmit:NO owner:[self activeOwner] error:&failure];
     [self log:released ? @"Rig control: the program that keyed the radio disconnected; receive restored." :
         [NSString stringWithFormat:@"Rig control: the program that keyed the radio disconnected and receive was NOT confirmed (%@). Check the radio.",failure.localizedDescription ?: @"no CAT reply"]];
 }
@@ -225,7 +230,7 @@ static NSInteger TX500RigctlModeNumber(NSString *name) {
         else if([name isEqual:@"get_powerstat"]) return @"1\n";
         else return kRigNotImplemented;
     }
-    NSString *owner=self.controlOwner;
+    NSString *owner=[self activeOwner];
     if([command isEqual:@"q"] || [command isEqual:@"Q"]) { if(shouldClose) *shouldClose=YES; return @""; }
 
     if([command isEqual:@"f"]) {

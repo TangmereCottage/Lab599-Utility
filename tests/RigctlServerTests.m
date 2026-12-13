@@ -38,6 +38,15 @@ static void Check(BOOL ok,NSString *why) { checks++; if(!ok) { fprintf(stderr,"F
 - (long long)value:(NSString *)key { @synchronized(self) { return [self.state[key] longLongValue]; } }
 @end
 
+// A core whose safety clocks the test moves by hand.
+@interface ClockCore : TX500StationCore
+@property(atomic) double fixtureContinuous, fixtureWall;
+@end
+@implementation ClockCore
+- (double)continuousSafetyTime { return self.fixtureContinuous; }
+- (double)wallSafetyTime { return self.fixtureWall; }
+@end
+
 static NSString *Ask(TX500RigctlServer *server,NSString *line) { BOOL hangUp=NO; return [server replyForLine:line client:7 shouldClose:&hangUp]; }
 
 static void TestProtocol(void) {
@@ -81,6 +90,33 @@ static void TestProtocol(void) {
 
     hangUp=NO; [server replyForLine:@"q" client:7 shouldClose:&hangUp];
     Check(hangUp,@"q asks for the connection to be closed");
+}
+
+// The modem page has its own owner: a longer TX limit than the Station screens, and DIG only.
+static void TestWinlinkOwner(void) {
+    ClockCore *core=[ClockCore new]; FakeRigRadio *radio=[FakeRigRadio new];
+    core.transportFactory=^id(NSString *path) { (void)path; return radio; };
+    TX500RigctlServer *server=[[TX500RigctlServer alloc] initWithCore:core];
+    server.controlOwners=@[@"Winlink",@"Station"];
+
+    [core selectOwner:@"Station" port:@"fixture-winlink" error:nil];
+    Check([Ask(server,@"T 1") isEqual:@"RPRT 0\n"] && [Ask(server,@"T 0") isEqual:@"RPRT 0\n"],@"With both owners allowed, the Station screens still work");
+
+    [core selectOwner:@"Winlink" port:@"fixture-winlink" error:nil];
+    @synchronized(radio) { radio.state[@"mode"]=@2; }
+    Check([Ask(server,@"T 1") isEqual:@"RPRT -9\n"] && [radio value:@"tx"]==0,@"The modem cannot key a radio that is not in DIG");
+    @synchronized(radio) { radio.state[@"mode"]=@6; }
+    Check([Ask(server,@"T 1") isEqual:@"RPRT 0\n"] && [radio value:@"tx"]==1,@"The modem keys a radio in DIG");
+    core.fixtureContinuous=20; core.fixtureWall=20;
+    [NSThread sleepForTimeInterval:0.3];
+    Check([radio value:@"tx"]==1,@"A 20 s burst is inside the modem owner's limit");
+    core.fixtureContinuous=36; core.fixtureWall=36;
+    for(int i=0; i<20 && [radio value:@"tx"]; i++) [NSThread sleepForTimeInterval:0.05];
+    Check([radio value:@"tx"]==0 && !core.ownsTX,@"The core still ends a transmission that outlives the modem's own limit");
+    [core acknowledgeTransmitSafetyNotice];
+
+    [core selectOwner:@"Digital" port:@"fixture-winlink" error:nil];
+    Check([Ask(server,@"T 1") isEqual:@"RPRT -9\n"],@"FT8 still keeps the radio to itself");
 }
 
 static int Connect(uint16_t port) {
@@ -138,6 +174,7 @@ static void TestSockets(void) {
 int main(void) {
     @autoreleasepool {
         TestProtocol();
+        TestWinlinkOwner();
         TestSockets();
         printf("PASS: rig control server (%lu checks)\n",(unsigned long)checks);
     }

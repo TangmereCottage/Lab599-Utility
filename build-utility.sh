@@ -158,7 +158,7 @@ clang -O2 -Wall -Wextra -Wno-unused-parameter -Werror -fobjc-arc \
     Sources/TX500FT8Message.m Sources/TX500FT8AudioEngine.m Sources/TX500FT8AutoEngine.m Sources/TX500FT8WaterfallView.m Sources/TX500FT8StationController.m \
     Sources/TX500LogbookManager.m Sources/TX500CallsignLookupService.m Sources/TX500CloudSyncEngine.m Sources/TX500WebAuthenticatorController.m Sources/TX500CloudSettingsController.m Sources/TX500LogbookController.m \
     Sources/TX500DXCluster.m Sources/TX500DXClusterController.m \
-    Sources/TX500StationCore.m Sources/TX500RigctlServer.m Sources/TX500StationStore.m Sources/TX500PSKReporter.m Sources/TX500StationController.m \
+    Sources/TX500StationCore.m Sources/TX500RigctlServer.m Sources/TX500XaraModem.m Sources/TX500WinlinkController.m Sources/TX500StationStore.m Sources/TX500PSKReporter.m Sources/TX500StationController.m \
     Sources/TX500VoiceCATRadio.m Sources/TX500VoiceAudio.m Sources/TX500VoiceLibrary.m Sources/TX500VoiceKeyer.m Sources/TX500VoiceKeyerController.m \
     Sources/TX500SSTVEngine.m Sources/TX500SSTVStationController.m Sources/TX500SSTVOptionNotes.m Sources/TX500SSTVLogDraft.m Sources/TX500SSTVRecordingStore.m Sources/TX500FaxEngine.m Sources/TX500FaxStationController.m \
     Sources/TX500ModEngine.m Sources/TX500ModController.m Sources/Lab599FamilyFleet.m \
@@ -170,6 +170,25 @@ mkdir -p "$APP_NAME/Contents/Frameworks"
 /usr/bin/ditto Vendor/Sparkle/Sparkle.framework "$APP_NAME/Contents/Frameworks/Sparkle.framework"
 /bin/cp "build/$BIN_NAME" "$APP_NAME/Contents/MacOS/$BIN_NAME"
 /bin/cp Resources/Sparkle-LICENSE.txt "$APP_NAME/Contents/Resources/Sparkle-LICENSE.txt"
+
+# Optional: the xara VARA-compatible modem for the Winlink page (MIT licence). The app loads
+# it at run time, so a build without it still works and the page says the modem is missing.
+# Looked for in a xara checkout next to this repository, or wherever LAB599_XARA_DIR points.
+XARA_DIR="${LAB599_XARA_DIR:-../xara}"
+XARA_LIB="$XARA_DIR/target/release/libxara_ffi.dylib"
+if [ -f "$XARA_DIR/Cargo.toml" ] && command -v cargo >/dev/null 2>&1; then
+    echo "==> Building the xara modem library in $XARA_DIR"
+    (cd "$XARA_DIR" && cargo build --release -p xara-ffi) || echo "==> xara did not build; continuing without it." >&2
+fi
+if [ -f "$XARA_LIB" ]; then
+    /bin/cp "$XARA_LIB" "$APP_NAME/Contents/Frameworks/libxara_ffi.dylib"
+    [ -f "$XARA_DIR/LICENSE" ] && /bin/cp "$XARA_DIR/LICENSE" "$APP_NAME/Contents/Resources/xara-LICENSE.txt"
+    XARA_BUNDLED=1
+    echo "==> Bundled the xara modem ($(/usr/bin/lipo -archs "$XARA_LIB" 2>/dev/null || echo unknown architecture))."
+else
+    XARA_BUNDLED=0
+    echo "==> No xara library found; the Winlink page will report the modem as not built in."
+fi
 for DOC in LICENSE THIRD_PARTY_LICENSES.md README.md QUICKSTART-FA.md; do
     /bin/cp "$DOC" "$APP_NAME/Contents/Resources/$DOC"
 done
@@ -197,12 +216,15 @@ xattr -cr "$APP_NAME" 2>/dev/null || true
 SIGN_IDENTITY="${LAB599_SIGN_IDENTITY:-Lab599 Local Signing}"
 if /usr/bin/security find-identity -p codesigning 2>/dev/null | grep -F -q "\"$SIGN_IDENTITY\""; then
     echo "==> Signing with identity: $SIGN_IDENTITY"
+    # Nested code is signed first, with the same identity as the app that loads it.
+    [ "$XARA_BUNDLED" = 1 ] && { codesign --force --sign "$SIGN_IDENTITY" "$APP_NAME/Contents/Frameworks/libxara_ffi.dylib" || codesign --force --sign - "$APP_NAME/Contents/Frameworks/libxara_ffi.dylib"; }
     codesign --force --sign "$SIGN_IDENTITY" "$APP_NAME" || {
         echo "==> Signing with \"$SIGN_IDENTITY\" failed (expired or locked?); signing ad hoc instead." >&2
         codesign --force --sign - "$APP_NAME"
     }
 else
     echo "==> No \"$SIGN_IDENTITY\" signing identity found; signing ad hoc. macOS permissions reset on each build."
+    [ "$XARA_BUNDLED" = 1 ] && codesign --force --sign - "$APP_NAME/Contents/Frameworks/libxara_ffi.dylib"
     codesign --force --sign - "$APP_NAME"
 fi
 codesign --verify --deep --strict "$APP_NAME"

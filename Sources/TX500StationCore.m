@@ -59,6 +59,7 @@ NSString *const TXStationRadioChanged=@"TXStationRadioChanged";
     if([owner isEqual:@"CW"]) return 130; // independent backstop above the keyer's 120 s message ceiling
     if([owner isEqual:@"Voice"]) return 75; // 60 s audio plus lead/tail and verification
     if([owner isEqual:@"Digital"]) return 20; // FT8/FT4 and tune
+    if([owner isEqual:@"Winlink"]) return 35; // backstop above the VARA modem's own 30 s PTT limit
     return 15;
 }
 - (void)cancelTransmitDeadline {
@@ -207,6 +208,12 @@ NSString *const TXStationRadioChanged=@"TXStationRadioChanged";
                 // MD6;TX; prefix is split by send:, so MD6; is written before this check runs.
                 if([owner isEqual:@"CW"] && [s[@"mode"] integerValue]!=6) {
                     [self reject:[NSString stringWithFormat:@"TX blocked: the radio is in MD%ld; CW needs DIG (MD6).",(long)[s[@"mode"] integerValue]] error:error];
+                    [self cacheState]; [_lock unlock]; return NO;
+                }
+                // The VARA modem's audio also arrives over USB, which only DIG (MD6) sends: in USB or LSB
+                // a keyed radio would put the microphone on the air instead.
+                if([owner isEqual:@"Winlink"] && [s[@"mode"] integerValue]!=6) {
+                    [self reject:[NSString stringWithFormat:@"TX blocked: the radio is in MD%ld; the modem's audio only reaches the transmitter in DIG (MD6).",(long)[s[@"mode"] integerValue]] error:error];
                     [self cacheState]; [_lock unlock]; return NO;
                 }
             } else {
