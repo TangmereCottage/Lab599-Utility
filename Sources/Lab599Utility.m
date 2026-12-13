@@ -20,6 +20,7 @@
 #import "TX500FT8StationController.h"
 #import "TX500VoiceKeyerController.h"
 #import "TX500StationController.h"
+#import "TX500RigctlServer.h"
 #import "TX500DXClusterController.h"
 #import "TX500SSTVStationController.h"
 #import "TX500PSKReporter.h"
@@ -29,6 +30,7 @@
 #import "TX500CloudSettingsController.h"
 
 static NSString * const kLastCATPortKey = @"TX500_LastCATPort";
+static NSString * const kRigControlEnabledKey = @"TX500_RigControlServerEnabled";
 
 // CAT adapters appear as cu.usbserial-*, cu.usbmodem*, cu.SLAB_USBtoUART or
 // cu.wchusbserial*. Other cu.* entries (headphones, phones) are serial ports
@@ -289,6 +291,8 @@ static void dumpViewTree(NSView *v, int depth, NSMutableString *outStr) {
 @property(nonatomic, strong) TX500VoiceKeyerController *voiceKeyerController;
 @property(nonatomic) BOOL voiceOwnsRadio;
 @property(nonatomic, strong) TX500StationCore *stationCore;
+@property(nonatomic, strong) TX500RigctlServer *rigControlServer;
+@property(nonatomic, strong) NSMenuItem *rigControlMenuItem;
 @property(nonatomic, strong) TX500StationController *stationController;
 @property(nonatomic, strong) TX500DXClusterController *clusterController;
 @property(nonatomic, strong) TX500SSTVStationController *sstvController;
@@ -680,6 +684,12 @@ static NSInteger CWReceiveMode(NSString *command) {
     [fileMenu addItem:[NSMenuItem separatorItem]];
     NSMenuItem *screenCaptureItem = [fileMenu addItemWithTitle:@"Capture Radio Screenshot..." action:@selector(captureRadioScreenshotMenuAction:) keyEquivalent:@"S"];
     screenCaptureItem.target = self;
+    [fileMenu addItem:[NSMenuItem separatorItem]];
+    // Off unless the operator turns it on: other programs on this Mac may then tune and key the radio.
+    self.rigControlMenuItem = [fileMenu addItemWithTitle:[NSString stringWithFormat:@"Allow Rig Control from Other Apps (rigctld, Port %u)",(unsigned)[self rigControlPort]] action:@selector(toggleRigControlServer:) keyEquivalent:@""];
+    self.rigControlMenuItem.target = self;
+    self.rigControlMenuItem.toolTip = @"Lets a modem or mail program on this Mac (xara, Pat, anything that speaks Hamlib rigctld) read the dial, tune and key the TX-500 through this app, on the Station, Logbook and DX Cluster screens. FT8, CW, Voice and Live Audio keep the radio to themselves.";
+    self.rigControlMenuItem.state = [NSUserDefaults.standardUserDefaults boolForKey:kRigControlEnabledKey] ? NSControlStateValueOn : NSControlStateValueOff;
     [fileMenu addItem:[NSMenuItem separatorItem]];
     [fileMenu addItemWithTitle:@"Close Window" action:@selector(performClose:) keyEquivalent:@"w"];
     fileItem.submenu = fileMenu;
@@ -1249,6 +1259,9 @@ static NSInteger CWReceiveMode(NSString *command) {
 
     __weak AppDelegate *weakSelf = self;
     self.stationCore=[TX500StationCore new];
+    self.rigControlServer=[[TX500RigctlServer alloc] initWithCore:self.stationCore];
+    self.rigControlServer.logHandler=^(NSString *message) { [weakSelf appendLog:message]; };
+    if([NSUserDefaults.standardUserDefaults boolForKey:kRigControlEnabledKey]) [self startRigControlServer];
     (void)TX500StationStore.sharedStore;
     self.stationController=[TX500StationController new]; self.stationController.core=self.stationCore;
     self.stationController.logHandler=^(NSString *message) { [weakSelf appendLog:message]; };
@@ -4744,7 +4757,29 @@ static NSInteger CWReceiveMode(NSString *command) {
     [self ensureWindowFitsVisibleScreen];
 }
 
+- (uint16_t)rigControlPort {
+    NSInteger port=[NSUserDefaults.standardUserDefaults integerForKey:@"TX500_RigControlPort"];
+    return (port>=1024 && port<=65535) ? (uint16_t)port : 4532; // 4532 is rigctld's own default
+}
+- (BOOL)startRigControlServer {
+    NSError *failure=nil;
+    if(![self.rigControlServer startOnPort:[self rigControlPort] error:&failure]) {
+        [self appendLog:[NSString stringWithFormat:@"Rig control for other apps is off: %@",failure.localizedDescription ?: @"the listener could not start."]];
+        return NO;
+    }
+    [self appendLog:[NSString stringWithFormat:@"Rig control for other apps is on at 127.0.0.1:%u (this Mac only). Tuning and PTT are accepted on the Station, Logbook and DX Cluster screens.",(unsigned)self.rigControlServer.port]];
+    return YES;
+}
+- (void)toggleRigControlServer:(id)sender {
+    (void)sender;
+    BOOL enable=!self.rigControlServer.isRunning;
+    if(enable) enable=[self startRigControlServer];
+    else { [self.rigControlServer stop]; [self appendLog:@"Rig control for other apps is off."]; }
+    [NSUserDefaults.standardUserDefaults setBool:enable forKey:kRigControlEnabledKey];
+    self.rigControlMenuItem.state = enable ? NSControlStateValueOn : NSControlStateValueOff;
+}
 - (void)applicationWillTerminate:(NSNotification *)notification {
+    [self.rigControlServer stop];
     [Lab599FamilyFleet.sharedFleet stop];
     (void)notification;
     [self stopDigitalDiagnosticSessionLog];

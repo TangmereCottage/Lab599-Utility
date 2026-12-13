@@ -84,6 +84,7 @@
 		100000E3 /* TX500VoiceKeyer.m in Sources */ = {isa = PBXBuildFile; fileRef = 200000E3 /* TX500VoiceKeyer.m */; };
 		100000E4 /* TX500VoiceKeyerController.m in Sources */ = {isa = PBXBuildFile; fileRef = 200000E4 /* TX500VoiceKeyerController.m */; };
 		100001D0 /* TX500StationCore.m in Sources */ = {isa = PBXBuildFile; fileRef = 200001D0 /* TX500StationCore.m */; };
+		100009F1 /* TX500RigctlServer.m in Sources */ = {isa = PBXBuildFile; fileRef = 200009F1 /* TX500RigctlServer.m */; };
 		100001D1 /* TX500StationStore.m in Sources */ = {isa = PBXBuildFile; fileRef = 200001D1 /* TX500StationStore.m */; };
 		100001D2 /* TX500PSKReporter.m in Sources */ = {isa = PBXBuildFile; fileRef = 200001D2 /* TX500PSKReporter.m */; };
 		100001D3 /* TX500StationController.m in Sources */ = {isa = PBXBuildFile; fileRef = 200001D3 /* TX500StationController.m */; };
@@ -233,6 +234,8 @@
 		200000F1 /* TX500VoiceKeyerController.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = TX500VoiceKeyerController.h; sourceTree = "<group>"; };
 		200001D0 /* TX500StationCore.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = TX500StationCore.m; sourceTree = "<group>"; };
 		200002D0 /* TX500StationCore.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = TX500StationCore.h; sourceTree = "<group>"; };
+		200009F1 /* TX500RigctlServer.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = TX500RigctlServer.m; sourceTree = "<group>"; };
+		200009F2 /* TX500RigctlServer.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = TX500RigctlServer.h; sourceTree = "<group>"; };
 		200001D1 /* TX500StationStore.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = TX500StationStore.m; sourceTree = "<group>"; };
 		200002D1 /* TX500StationStore.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = TX500StationStore.h; sourceTree = "<group>"; };
 		200001D2 /* TX500PSKReporter.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = TX500PSKReporter.m; sourceTree = "<group>"; };
@@ -317,6 +320,7 @@
 			isa = PBXGroup;
 			children = (
 				200001D0 /* TX500StationCore.m */,
+				200009F1 /* TX500RigctlServer.m */,
 				200001E1 /* TX500DXClusterController.m */,
 				200004A0 /* TX500SSTVEngine.m */,
 				200004A1 /* TX500SSTVStationController.m */,
@@ -408,6 +412,7 @@
 			isa = PBXGroup;
 			children = (
 				200002D0 /* TX500StationCore.h */,
+				200009F2 /* TX500RigctlServer.h */,
 				200002E1 /* TX500DXClusterController.h */,
 				200004C0 /* TX500SSTVEngine.h */,
 				200004C1 /* TX500SSTVStationController.h */,
@@ -591,6 +596,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				100001D0 /* TX500StationCore.m in Sources */,
+				100009F1 /* TX500RigctlServer.m in Sources */,
 				100001E1 /* TX500DXClusterController.m in Sources */,
 				100004A0 /* TX500SSTVEngine.m in Sources */,
 				100004A1 /* TX500SSTVStationController.m in Sources */,
