@@ -2,6 +2,23 @@
 
 A native macOS application for the Lab599 TX-500 family of transceivers. It includes a Station workspace, DX Cluster, FT8/FT4 and CW operation, Voice Keyer, contact logbook, firmware updates, live telemetry, radio screen capture, time sync, CAT diagnostics, settings and memory management. Developed by **EP2AES (factoreal)**.
 
+## Build it yourself (recommended)
+
+The best way to get this app is to download the source and build it on your own Mac. It takes a few minutes and one command. It also means you can look at the code before you run it: this app keys a transmitter, listens to a sound device and talks to the network, so you shouldn't have to take a prebuilt binary on trust.
+
+The only tools needed are Apple's free Command Line Tools (compiler, `git`, `codesign`). Many Macs already have them, and macOS installs them on request; the full Xcode app is not required.
+
+```sh
+xcode-select --install     # only if the tools are missing; it says so if they are already installed
+git clone https://github.com/TangmereCottage/Lab599-Utility.git
+cd Lab599-Utility
+sh build-utility.sh        # compiles the app and installs it into /Applications
+```
+
+If you want to check what the app does before building, the code is plain Objective-C in `Sources/` and `Headers/`. Two quick starting points: `grep -rhoE "https?://[^\"' )]+" Sources | sort -u` lists every web address the app can contact, and the [Network and privacy](#network-and-privacy) section below says what each connection is for. See [Build and tests](#build-and-tests) for build options, code signing and the test suite.
+
+The download links further down are the original author's prebuilt releases. They don't contain the changes made in this fork.
+
 **Newest pre-release: v2.303 (Build 309) · macOS 12+ · Apple Silicon and Intel · English interface · Persian guide included**
 
 [Download v2.303](https://lab599-utility.asis.sh/releases/Lab599-Utility-2.303.zip) · [Release notes](RELEASE-NOTES-2.303.md) · [Illustrated guide](Resources/Help/index.html) · [Report an issue](https://github.com/fact0real/Lab599-Utility/issues/new)
