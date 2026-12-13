@@ -2,6 +2,10 @@
 
 A native macOS application for the Lab599 TX-500 family of transceivers. It includes a Station workspace, DX Cluster, FT8/FT4 and CW operation, Voice Keyer, contact logbook, firmware updates, live telemetry, radio screen capture, time sync, CAT diagnostics, settings and memory management. Developed by **EP2AES (factoreal)**.
 
+## About this fork
+
+This is a fork of [fact0real/Lab599-Utility](https://github.com/fact0real/Lab599-Utility), the original project by EP2AES, whose work is the foundation for everything here. The aim of the fork is a highly reliable, multipurpose station program for the TX-500: plug in the radio, start the app, and operate, whether that is FT8, CW, voice, live audio or Winlink email. Most of the work here goes into making the connection to the radio and its sound device recover by themselves, and into saying plainly what is wrong when something is. Fixes that are useful to everyone are offered back to the original project as pull requests.
+
 ## Build it yourself (recommended)
 
 The best way to get this app is to download the source and build it on your own Mac. It takes a few minutes and one command. It also means you can look at the code before you run it: this app keys a transmitter, listens to a sound device and talks to the network, so you shouldn't have to take a prebuilt binary on trust.
@@ -17,7 +21,7 @@ sh build-utility.sh        # compiles the app and installs it into /Applications
 
 If you want to check what the app does before building, the code is plain Objective-C in `Sources/` and `Headers/`. Two quick starting points: `grep -rhoE "https?://[^\"' )]+" Sources | sort -u` lists every web address the app can contact, and the [Network and privacy](#network-and-privacy) section below says what each connection is for. See [Build and tests](#build-and-tests) for build options, code signing and the test suite.
 
-The download links further down are the original author's prebuilt releases. They don't contain the changes made in this fork.
+The download links further down point to the original project's prebuilt releases, kept here for reference and with thanks to its author. Those releases follow the original project's own schedule, so they may not yet include the changes made in this fork; building from this source is the way to get them.
 
 **Newest pre-release: v2.303 (Build 309) · macOS 12+ · Apple Silicon and Intel · English interface · Persian guide included**
 
