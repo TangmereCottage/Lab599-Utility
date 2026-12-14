@@ -6,14 +6,14 @@ if [ "${1:-}" = "--benchmark" ]; then
     clang -O2 -Wall -Wextra -Wno-unused-parameter -Werror -fobjc-arc \
         -mmacosx-version-min=12.0 -framework Foundation -framework AVFoundation \
         -framework CoreAudio -framework AudioToolbox -IHeaders \
-        tests/Benchmark200NoisyCW.m Sources/TX500CWAudioDecoder.m \
+        tests/Benchmark200NoisyCW.m Sources/TX500CWAudioDecoder.m Sources/TX500RadioAudioInput.m \
         -o build/cw-decoder-tests/Benchmark200NoisyCW
     exec build/cw-decoder-tests/Benchmark200NoisyCW --blind
 fi
 clang -O2 -Wall -Wextra -Wno-unused-parameter -Werror -fobjc-arc \
     -mmacosx-version-min=12.0 -framework Foundation -framework AVFoundation \
     -framework CoreAudio -framework AudioToolbox -IHeaders \
-    tests/CWDecoderRegressionTests.m Sources/TX500CWAudioDecoder.m \
+    tests/CWDecoderRegressionTests.m Sources/TX500CWAudioDecoder.m Sources/TX500RadioAudioInput.m \
     -o build/cw-decoder-tests/CWDecoderRegressionTests
 if [ "$#" -gt 0 ]; then
     # Keep the originals untouched. FFmpeg also avoids platform-specific AAC

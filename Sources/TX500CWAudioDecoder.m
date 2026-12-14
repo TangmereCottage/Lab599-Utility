@@ -6,6 +6,7 @@
 //
 
 #import "TX500CWAudioDecoder.h"
+#import "TX500RadioAudioInput.h"
 #import <math.h>
 #import <CoreAudio/CoreAudio.h>
 #import <AudioToolbox/AudioToolbox.h>
@@ -109,7 +110,7 @@ static inline NSString *ExtractCallsignFromText(NSString *text) {
 @property (nonatomic, assign) NSInteger nextChannelId;
 
 // Audio Engine & DSP
-@property (nonatomic, assign) AudioQueueRef audioQueue;
+@property (nonatomic, strong, nullable) TX500RadioAudioSubscription *audioSubscription; // audio from the shared radio input
 @property (nonatomic, assign) double sampleRate;
 @property (nonatomic, assign) BOOL isMarkActive;
 @property (atomic, assign) NSUInteger outputGeneration;
@@ -473,26 +474,6 @@ static OSStatus CWAudioHardwareDevicesListener(AudioObjectID inObjectID,
 }
 
 
-static void CWDecoderAudioInputCallback(void *inUserData,
-                                       AudioQueueRef inAQ,
-                                       AudioQueueBufferRef inBuffer,
-                                       const AudioTimeStamp *inStartTime,
-                                       UInt32 inNumberPacketDescriptions,
-                                       const AudioStreamPacketDescription *inPacketDescs) {
-    (void)inStartTime;
-    (void)inNumberPacketDescriptions;
-    (void)inPacketDescs;
-    TX500CWAudioDecoder *decoder = (__bridge TX500CWAudioDecoder *)inUserData;
-    if (decoder && inBuffer && inBuffer->mAudioDataByteSize > 0) {
-        int sampleCount = inBuffer->mAudioDataByteSize / sizeof(float);
-        const float *samples = (const float *)inBuffer->mAudioData;
-        [decoder processRawAudioSamples:samples count:sampleCount];
-    }
-    if (inAQ && inBuffer) {
-        AudioQueueEnqueueBuffer(inAQ, inBuffer, 0, NULL);
-    }
-}
-
 #pragma mark - Audio errors
 
 - (void)reportAudioError:(NSString *)message {
@@ -531,57 +512,33 @@ static void CWDecoderAudioInputCallback(void *inUserData,
         }
     }
 
-    AudioStreamBasicDescription fmt;
-    memset(&fmt, 0, sizeof(fmt));
-    fmt.mSampleRate = 48000.0;
-    fmt.mFormatID = kAudioFormatLinearPCM;
-    fmt.mFormatFlags = kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked;
-    fmt.mBytesPerPacket = sizeof(float);
-    fmt.mFramesPerPacket = 1;
-    fmt.mBytesPerFrame = sizeof(float);
-    fmt.mChannelsPerFrame = 1;
-    fmt.mBitsPerChannel = 32;
-
     self.sampleRate = 48000.0;
     [self resetTimingState];
 
-    AudioQueueRef queue = NULL;
-    OSStatus err = AudioQueueNewInput(&fmt, CWDecoderAudioInputCallback, (__bridge void *)self, NULL, NULL, 0, &queue);
-    if (err != noErr) {
-        NSLog(@"TX500CWAudioDecoder: AudioQueueNewInput failed with error %d", (int)err);
-        self.isAudioAvailable = NO;
+    // Audio comes from the shared radio input: 48 kHz mono, in buffers of at most 2048 samples
+    // (42.6 ms), as this decoder used to request from macOS itself. The shared input reopens the
+    // stream if audio stops arriving and waits for a sound device that drops off USB, so a
+    // running decoder carries on by itself when the device is back.
+    NSString *uid = self.selectedAudioDeviceUID.length ? self.selectedAudioDeviceUID : @"default";
+    __weak typeof(self) weakSelf = self;
+    NSError *audioError = nil;
+    TX500RadioAudioSubscription *subscription = [TX500RadioAudioInput.sharedInput subscribeToDeviceUID:uid sampleRate:48000.0 framesPerBuffer:2048
+        handler:^(const float *samples, UInt32 count, const AudioTimeStamp *timestamp) {
+            (void)timestamp;
+            [weakSelf processRawAudioSamples:samples count:(int)count];
+        } error:&audioError];
+    if (!subscription) {
+        [self reportAudioError:audioError.localizedDescription ?: @"The selected audio input is unavailable. Choose a connected input next to Start Decoder in CW Station."];
+        return;
+    }
+    // As before, Start fails when the selected input cannot be opened now.
+    if (![TX500RadioAudioInput.sharedInput statusForDeviceUID:uid sampleRate:48000.0].isOpen) {
+        [TX500RadioAudioInput.sharedInput unsubscribe:subscription];
+        [self reportAudioError:@"The selected audio input is unavailable. Choose a connected input next to Start Decoder in CW Station."];
         return;
     }
 
-    // Set hardware device UID if explicitly selected
-    if (self.selectedAudioDeviceUID && ![self.selectedAudioDeviceUID isEqualToString:@"default"]) {
-        CFStringRef uid = (__bridge CFStringRef)self.selectedAudioDeviceUID;
-        OSStatus devErr = AudioQueueSetProperty(queue, kAudioQueueProperty_CurrentDevice, &uid, sizeof(uid));
-        if (devErr != noErr) {
-            AudioQueueDispose(queue,true);
-            [self reportAudioError:@"The selected audio input is unavailable. Choose a connected input next to Start Decoder in CW Station."];
-            return;
-        }
-    }
-
-    // Allocate 3 buffers of 2048 float samples each (42.6 ms per buffer)
-    for (int i = 0; i < 3; i++) {
-        AudioQueueBufferRef buf = NULL;
-        OSStatus bErr = AudioQueueAllocateBuffer(queue, 2048 * sizeof(float), &buf);
-        if (bErr == noErr && buf) {
-            AudioQueueEnqueueBuffer(queue, buf, 0, NULL);
-        }
-    }
-
-    err = AudioQueueStart(queue, NULL);
-    if (err != noErr) {
-        NSLog(@"TX500CWAudioDecoder: AudioQueueStart failed with error %d", (int)err);
-        AudioQueueDispose(queue, true);
-        self.isAudioAvailable = NO;
-        return;
-    }
-
-    self.audioQueue = queue;
+    self.audioSubscription = subscription;
     self.isListening = YES;
     self.isAudioAvailable = YES;
     if (self.onListeningStateChanged) self.onListeningStateChanged(YES);
@@ -590,10 +547,9 @@ static void CWDecoderAudioInputCallback(void *inUserData,
 - (void)stopListening {
     ++_listeningRequest; // Cancel a microphone permission callback still in flight.
 
-    if (self.audioQueue) {
-        AudioQueueStop(self.audioQueue, true);
-        AudioQueueDispose(self.audioQueue, true);
-        self.audioQueue = NULL;
+    if (self.audioSubscription) {
+        [TX500RadioAudioInput.sharedInput unsubscribe:self.audioSubscription]; // returns after the last buffer
+        self.audioSubscription = nil;
     }
 
     self.isListening = NO;
