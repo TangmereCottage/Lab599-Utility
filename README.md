@@ -23,9 +23,9 @@ If you want to check what the app does before building, the code is plain Object
 
 The download links further down point to the original project's prebuilt releases, kept here for reference and with thanks to its author. Those releases follow the original project's own schedule, so they may not yet include the changes made in this fork; building from this source is the way to get them.
 
-**Newest pre-release: v2.303 (Build 309) · macOS 12+ · Apple Silicon and Intel · English interface · Persian guide included**
+**Newest pre-release: v2.304 (Build 310) · macOS 12+ · Apple Silicon and Intel · English interface · Persian guide included**
 
-[Download v2.303](https://lab599-utility.asis.sh/releases/Lab599-Utility-2.303.zip) · [Release notes](RELEASE-NOTES-2.303.md) · [Illustrated guide](Resources/Help/index.html) · [Report an issue](https://github.com/fact0real/Lab599-Utility/issues/new)
+[Download v2.304](https://lab599-utility.asis.sh/releases/Lab599-Utility-2.304.zip) · [Release notes](RELEASE-NOTES-2.304.md) · [Illustrated guide](Resources/Help/index.html) · [Report an issue](https://github.com/fact0real/Lab599-Utility/issues/new)
 
 Version 2.291 bootstraps signed in-app updates from lab599-utility.asis.sh. Users
 of 2.285 must install this version manually once. See [application updates](docs/APP-UPDATES.md).
@@ -55,12 +55,12 @@ The reviewed fixes are included in 2.291.
 
 ## Download and install
 
-Download `Lab599-Utility-2.303.zip` from the [project website](https://lab599-utility.asis.sh/). Extract the ZIP and move `Lab599 Utility.app` to `/Applications`. The ZIP contains the app, offline illustrated Help, English and Persian guides, and license notices; manufacturer firmware is not included.
+Download `Lab599-Utility-2.304.zip` from the [project website](https://lab599-utility.asis.sh/). Extract the ZIP and move `Lab599 Utility.app` to `/Applications`. The ZIP contains the app, offline illustrated Help, English and Persian guides, and license notices; manufacturer firmware is not included.
 
 Verify the download before opening the app:
 
 ```sh
-shasum -a 256 Lab599-Utility-2.303.zip
+shasum -a 256 Lab599-Utility-2.304.zip
 ```
 
 Compare the result with the matching `.zip.sha256` checksum file on the project website. The app is ad-hoc signed, **not Apple notarized**. If macOS blocks the first launch, select this app in **System Settings → Privacy & Security → Open Anyway** after verifying the checksum.
