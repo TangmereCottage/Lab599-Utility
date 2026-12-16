@@ -38,6 +38,16 @@ typedef NS_ENUM(NSInteger, TX500LinkState) {
 @property (atomic, readonly, copy) NSString *relocatedAudioUID;
 @property (atomic, readonly) BOOL audioAmbiguous;              // several such devices: the operator must choose
 @property (atomic, readonly, copy) NSArray<NSString *> *ports; // as last seen
+// The radio's sound chip is on the USB bus beside the serial chip, but macOS never finished
+// setting it up, so there is no audio device. The supervisor asks macOS to set it up again, a
+// few times, before telling the operator to replug.
+typedef NS_ENUM(NSInteger, TX500SoundChipRescue) {
+    TX500SoundChipRescueIdle = 0,   // nothing to do
+    TX500SoundChipRescueWorking,    // chip seen without audio; waiting, or a restart was just asked for
+    TX500SoundChipRescueGaveUp      // restarted several times without result
+};
+@property (atomic, readonly) TX500SoundChipRescue soundChipRescue;
+@property (atomic, readonly) NSUInteger soundChipRestarts;     // asked for since the chip last had audio
 @property (nonatomic, readonly) BOOL ready;                    // radio answering and its audio device present
 @property (nonatomic, readonly, copy) NSString *summary;       // a few words for the status pill
 @property (nonatomic, readonly, copy) NSString *advice;        // what to do about it; "" when ready
@@ -54,6 +64,10 @@ typedef NS_ENUM(NSInteger, TX500LinkState) {
 // Replaceable for tests.
 @property (atomic, copy) NSArray<NSString *> *(^portLister)(void);
 @property (atomic, copy) NSArray<NSDictionary<NSString *, NSString *> *> *(^audioInputLister)(void); // @{@"name", @"uid"}
+// Set by the app (TX500USBSoundChip); without them no sound chip is ever restarted.
+@property (atomic, copy, nullable) uint32_t (^soundChipLocator)(NSString *port);   // USB location of the sound chip beside this port's serial chip; 0: none
+@property (atomic, copy, nullable) BOOL (^soundChipRestarter)(NSString *port);     // ask macOS to set that chip up again
+@property (atomic, copy) double (^clock)(void);                                    // seconds, monotonic
 
 + (NSArray<NSString *> *)systemSerialPorts;
 + (NSArray<NSDictionary<NSString *, NSString *> *> *)systemAudioDevicesWithInput:(BOOL)input;   // @{@"name", @"uid"}

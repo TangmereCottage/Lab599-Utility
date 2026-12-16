@@ -4,6 +4,11 @@
 
 static const NSTimeInterval kCheckInterval = 3.0;
 static const NSUInteger kFailuresBeforeNotAnswering = 2;
+// A sound chip on the bus without an audio device: how long to give macOS before asking for a
+// restart, how long to wait for each restart to show, and how many to ask for.
+static const double kSoundChipPatience = 5.0;
+static const double kSoundChipRestartWait = 8.0;
+static const NSUInteger kSoundChipRestartLimit = 3;
 
 static NSArray<NSDictionary<NSString *, NSString *> *> *TX500SystemAudioDevices(BOOL input) {
     NSMutableArray *found = [NSMutableArray array];
@@ -42,6 +47,8 @@ static NSArray<NSDictionary<NSString *, NSString *> *> *TX500SystemAudioDevices(
 @property (atomic, readwrite, copy) NSString *relocatedAudioUID;
 @property (atomic, readwrite) BOOL audioAmbiguous;
 @property (atomic, readwrite, copy) NSArray<NSString *> *ports;
+@property (atomic, readwrite) TX500SoundChipRescue soundChipRescue;
+@property (atomic, readwrite) NSUInteger soundChipRestarts;
 @end
 
 @implementation TX500ConnectionSupervisor {
@@ -51,6 +58,7 @@ static NSArray<NSDictionary<NSString *, NSString *> *> *TX500SystemAudioDevices(
     NSUInteger _failures;
     BOOL _havePorts;
     NSString *_lastSummary, *_lastAdvice, *_lastLogged, *_audioDiagnosis;
+    double _soundChipWithoutAudioSince, _soundChipLastRestart; // < 0: not applicable
 }
 
 - (instancetype)initWithCore:(TX500StationCore *)core {
@@ -61,6 +69,8 @@ static NSArray<NSDictionary<NSString *, NSString *> *> *TX500SystemAudioDevices(
         _lastSummary = @""; _lastAdvice = @""; _lastLogged = @""; _audioDiagnosis = @"";
         _portLister = ^NSArray<NSString *> * { return [TX500ConnectionSupervisor systemSerialPorts]; };
         _audioInputLister = ^NSArray<NSDictionary<NSString *, NSString *> *> * { return TX500SystemAudioDevices(YES); };
+        _clock = ^double { return NSProcessInfo.processInfo.systemUptime; };
+        _soundChipWithoutAudioSince = -1; _soundChipLastRestart = -1;
     }
     return self;
 }
@@ -218,7 +228,61 @@ static NSArray<NSDictionary<NSString *, NSString *> *> *TX500SystemAudioDevices(
     if (state != TX500LinkConnected) { self.frequencyHz = 0; self.mode = 0; }
     if (state != TX500LinkNotAnswering && state != TX500LinkConnected) _failures = 0;
     self.state = state;
+    [self rescueSoundChipWithInputs:inputs];
     [self announceIfChanged];
+}
+
+#pragma mark A sound chip that did not start
+
+- (void)say:(NSString *)line {
+    void (^log)(NSString *) = self.logHandler;
+    if (log) dispatch_async(dispatch_get_main_queue(), ^{ log(line); });
+}
+
+- (void)rescueSoundChipWithInputs:(NSArray<NSDictionary<NSString *, NSString *> *> *)inputs {
+    uint32_t (^locate)(NSString *) = self.soundChipLocator;
+    BOOL (^restart)(NSString *) = self.soundChipRestarter;
+    NSString *port = self.selectedPort ?: @"";
+    // Only with the radio's own cable selected and present, never on a tool screen (a firmware
+    // or settings transfer may be running there) and never while transmitting.
+    BOOL cable = self.state == TX500LinkConnected || self.state == TX500LinkNotAnswering;
+    uint32_t location = 0;
+    if (locate && restart && cable && !_core.ownsTX && !self.audioPresent && !self.audioAmbiguous) location = locate(port);
+    if (location) {
+        // The chip may be working under an ID the station profile does not name (the operator
+        // chose another input). Then there is nothing to rescue.
+        NSString *wanted = [NSString stringWithFormat:@"%x", location];
+        for (NSDictionary<NSString *, NSString *> *device in inputs)
+            if ([[device[@"uid"] componentsSeparatedByString:@":"] containsObject:wanted]) { location = 0; break; }
+    }
+    if (!location) {
+        // Audio is there, or the chip left the bus (unplugged), or it is not our business.
+        if (self.audioPresent && self.soundChipRestarts)
+            [self say:[NSString stringWithFormat:@"The radio's sound chip started after %lu restart%@ by the app.",
+                       (unsigned long)self.soundChipRestarts, self.soundChipRestarts == 1 ? @"" : @"s"]];
+        _soundChipWithoutAudioSince = -1; _soundChipLastRestart = -1;
+        self.soundChipRestarts = 0; self.soundChipRescue = TX500SoundChipRescueIdle;
+        return;
+    }
+    double now = self.clock();
+    if (_soundChipWithoutAudioSince < 0) _soundChipWithoutAudioSince = now;
+    if (self.soundChipRescue == TX500SoundChipRescueGaveUp) return; // until it is replugged or starts
+    self.soundChipRescue = TX500SoundChipRescueWorking;
+    double waited = _soundChipLastRestart < 0 ? now - _soundChipWithoutAudioSince : now - _soundChipLastRestart;
+    if (waited < (_soundChipLastRestart < 0 ? kSoundChipPatience : kSoundChipRestartWait)) return;
+    if (self.soundChipRestarts >= kSoundChipRestartLimit) {
+        self.soundChipRescue = TX500SoundChipRescueGaveUp;
+        [self say:[NSString stringWithFormat:@"The radio's sound chip is on USB but did not start after %lu restarts by the app. Unplug and replug the USB cable.",
+                   (unsigned long)kSoundChipRestartLimit]];
+        return;
+    }
+    BOOL asked = restart(port);
+    self.soundChipRestarts = self.soundChipRestarts + 1;
+    _soundChipLastRestart = now;
+    [self say:[NSString stringWithFormat:asked ?
+        @"The radio's sound chip is on USB but macOS did not finish starting it. Asked macOS to set it up again (attempt %lu of %lu); no need to replug." :
+        @"The radio's sound chip is on USB but did not start, and macOS refused the request to set it up again (attempt %lu of %lu).",
+        (unsigned long)self.soundChipRestarts, (unsigned long)kSoundChipRestartLimit]];
 }
 
 - (void)announceIfChanged {
@@ -262,6 +326,7 @@ static NSArray<NSDictionary<NSString *, NSString *> *> *TX500SystemAudioDevices(
         case TX500LinkNotAnswering: return @"Cable found, radio not answering";
         case TX500LinkConnected: break;
     }
+    if (!self.audioPresent && self.soundChipRescue == TX500SoundChipRescueWorking) return @"Radio connected, starting its sound chip";
     if (!self.audioPresent) return self.audioAmbiguous ? @"Radio connected, choose its audio" : @"Radio connected, audio missing";
     uint64_t hz = self.frequencyHz;
     NSString *mode = [TX500ConnectionSupervisor nameForMode:self.mode];
@@ -285,6 +350,8 @@ static NSArray<NSDictionary<NSString *, NSString *> *> *TX500SystemAudioDevices(
     }
     if (self.audioPresent) return @"";
     if (self.audioAmbiguous) return @"More than one connected sound device looks like the radio's. Choose the radio's input in the station profile on the Station page.";
+    if (self.soundChipRescue == TX500SoundChipRescueWorking) return @"The radio's sound chip is on USB but macOS has not finished starting it. The app is asking macOS to set it up again; this takes a few seconds and needs no replugging.";
+    if (self.soundChipRescue == TX500SoundChipRescueGaveUp) return @"The radio's sound chip is on USB but did not start, even after the app asked macOS to set it up again. Unplug and replug the USB cable.";
     return @"The radio's sound device is not present. Unplug and replug the USB audio cable; if it still does not appear, try another USB port.";
 }
 @end

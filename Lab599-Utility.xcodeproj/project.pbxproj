@@ -88,6 +88,7 @@
 		100001D0 /* TX500StationCore.m in Sources */ = {isa = PBXBuildFile; fileRef = 200001D0 /* TX500StationCore.m */; };
 		100009F1 /* TX500RigctlServer.m in Sources */ = {isa = PBXBuildFile; fileRef = 200009F1 /* TX500RigctlServer.m */; };
 		100009FB /* TX500RadioAudioInput.m in Sources */ = {isa = PBXBuildFile; fileRef = 200009FB /* TX500RadioAudioInput.m */; };
+		100009FD /* TX500USBSoundChip.m in Sources */ = {isa = PBXBuildFile; fileRef = 200009FD /* TX500USBSoundChip.m */; };
 		100009F9 /* TX500StationCheck.m in Sources */ = {isa = PBXBuildFile; fileRef = 200009F9 /* TX500StationCheck.m */; };
 		100009F7 /* TX500ConnectionSupervisor.m in Sources */ = {isa = PBXBuildFile; fileRef = 200009F7 /* TX500ConnectionSupervisor.m */; };
 		100009F5 /* TX500WinlinkController.m in Sources */ = {isa = PBXBuildFile; fileRef = 200009F5 /* TX500WinlinkController.m */; };
@@ -248,6 +249,8 @@
 		200009F2 /* TX500RigctlServer.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = TX500RigctlServer.h; sourceTree = "<group>"; };
 		200009FB /* TX500RadioAudioInput.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = TX500RadioAudioInput.m; sourceTree = "<group>"; };
 		200009FC /* TX500RadioAudioInput.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = TX500RadioAudioInput.h; sourceTree = "<group>"; };
+		200009FD /* TX500USBSoundChip.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = TX500USBSoundChip.m; sourceTree = "<group>"; };
+		200009FE /* TX500USBSoundChip.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = TX500USBSoundChip.h; sourceTree = "<group>"; };
 		200009F9 /* TX500StationCheck.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = TX500StationCheck.m; sourceTree = "<group>"; };
 		200009FA /* TX500StationCheck.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = TX500StationCheck.h; sourceTree = "<group>"; };
 		200009F7 /* TX500ConnectionSupervisor.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = TX500ConnectionSupervisor.m; sourceTree = "<group>"; };
@@ -342,6 +345,7 @@
 				200001D0 /* TX500StationCore.m */,
 				200009F1 /* TX500RigctlServer.m */,
 				200009FB /* TX500RadioAudioInput.m */,
+				200009FD /* TX500USBSoundChip.m */,
 				200009F9 /* TX500StationCheck.m */,
 				200009F7 /* TX500ConnectionSupervisor.m */,
 				200009F5 /* TX500WinlinkController.m */,
@@ -440,6 +444,7 @@
 				200002D0 /* TX500StationCore.h */,
 				200009F2 /* TX500RigctlServer.h */,
 				200009FC /* TX500RadioAudioInput.h */,
+				200009FE /* TX500USBSoundChip.h */,
 				200009FA /* TX500StationCheck.h */,
 				200009F8 /* TX500ConnectionSupervisor.h */,
 				200009F6 /* TX500WinlinkController.h */,
@@ -632,6 +637,7 @@
 				100001D0 /* TX500StationCore.m in Sources */,
 				100009F1 /* TX500RigctlServer.m in Sources */,
 				100009FB /* TX500RadioAudioInput.m in Sources */,
+				100009FD /* TX500USBSoundChip.m in Sources */,
 				100009F9 /* TX500StationCheck.m in Sources */,
 				100009F7 /* TX500ConnectionSupervisor.m in Sources */,
 				100009F5 /* TX500WinlinkController.m in Sources */,

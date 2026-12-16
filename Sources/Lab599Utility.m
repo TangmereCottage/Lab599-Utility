@@ -22,6 +22,7 @@
 #import "TX500StationController.h"
 #import "TX500RigctlServer.h"
 #import "TX500ConnectionSupervisor.h"
+#import "TX500USBSoundChip.h"
 #import "TX500StationCheck.h"
 #import "TX500RadioAudioInput.h"
 #import "TX500XaraModem.h"
@@ -449,7 +450,11 @@ static NSInteger CWReceiveMode(NSString *command) {
 }
 - (void)stationPortChanged:(id)sender {
     (void)sender;
-    if(![self stationCanEdit]) { if(self.stationPort.length) [self.portMenu selectItemWithTitle:self.stationPort]; [self appendLog:@"Stop station activity before changing the CAT port."]; return; }
+    // A running station keeps its port, but only while that port is the radio answering (or a
+    // transmission is in progress). With the radio not answering on the current port there is
+    // nothing to protect, and refusing would leave no way to correct a wrong port.
+    BOOL portInUse = self.stationCore.ownsTX || self.connectionSupervisor.state == TX500LinkConnected;
+    if(![self stationCanEdit] && portInUse) { if(self.stationPort.length) [self.portMenu selectItemWithTitle:self.stationPort]; [self appendLog:@"Stop station activity before changing the CAT port."]; return; }
     [self clearFirmwareCATVerification];
     self.radioPictureConfirmation.state = NSControlStateValueOff;
     self.radioPictureConfirmedHash = nil;
@@ -523,6 +528,9 @@ static NSInteger CWReceiveMode(NSString *command) {
     // The supervisor words one thing at a time; the check shows cable/radio and audio separately.
     inputs.linkAdvice = link.state == TX500LinkConnected ? @"" : (link.advice ?: @"");
     inputs.audioAdvice = @"The radio's sound device is not present. Unplug and replug the USB audio cable; if it still does not appear, try another USB port.";
+    // While the app is restarting a sound chip that did not start, say that instead.
+    if (link.soundChipRescue == TX500SoundChipRescueWorking) inputs.audioAdvice = @"The radio's sound chip is on USB but macOS has not finished starting it. The app is asking macOS to set it up again; this takes a few seconds and needs no replugging.";
+    else if (link.soundChipRescue == TX500SoundChipRescueGaveUp) inputs.audioAdvice = @"The radio's sound chip is on USB but did not start, even after the app asked macOS to set it up again. Unplug and replug the USB cable.";
     inputs.microphoneStatus = [TX500StationCheck microphoneStatus];
     TX500TimeSnapshot *clock = [[TX500DisciplinedClock sharedClock] snapshot];
     inputs.timeTrust = clock.trustState;
@@ -1392,6 +1400,9 @@ static NSInteger CWReceiveMode(NSString *command) {
     // Watches the cable, the radio and its sound device, and says in one place what is missing.
     self.connectionSupervisor=[[TX500ConnectionSupervisor alloc] initWithCore:self.stationCore];
     self.connectionSupervisor.logHandler=^(NSString *message) { [weakSelf appendLog:message]; };
+    // A sound chip that sits on USB without starting is asked to start again; see TX500USBSoundChip.
+    self.connectionSupervisor.soundChipLocator=^uint32_t(NSString *port) { return [TX500USBSoundChip locationOfSoundChipBesideSerialPort:port]; };
+    self.connectionSupervisor.soundChipRestarter=^BOOL(NSString *port) { return [TX500USBSoundChip restartSoundChipBesideSerialPort:port]; };
     self.connectionSupervisor.stateChanged=^{ [weakSelf adoptRelocatedRadioAudioIfNeeded]; [weakSelf updateConnectionStatusBar]; [weakSelf.stationCheckController refresh]; };
     self.connectionSupervisor.portsChanged=^{
         // A cable was plugged in or pulled: rebuild the port menu, which reselects the remembered
@@ -2251,18 +2262,22 @@ static NSInteger CWReceiveMode(NSString *command) {
     for (NSString *name in ports) {
         [self.portMenu addItemWithTitle:[@"/dev/" stringByAppendingString:name]];
     }
-    // Keep the current selection; otherwise the port chosen last time;
-    // otherwise a USB serial adapter. The menu is alphabetical, so without
-    // this a paired headset's port could be picked ahead of the radio's.
+    // Keep the current selection when it is a USB serial adapter; otherwise the port chosen
+    // last time; otherwise any USB serial adapter. A selection that is not a USB serial adapter
+    // was never the operator's choice: with the radio unplugged the menu falls onto whatever is
+    // left (a paired headset's port), and that must not outrank the radio's port when it returns.
     NSString *remembered = [NSUserDefaults.standardUserDefaults stringForKey:kLastCATPortKey];
-    if (previous && [self.portMenu itemWithTitle:previous]) {
+    if (previous && [self.portMenu itemWithTitle:previous] && TX500PortLooksLikeUSBSerial(previous)) {
         [self.portMenu selectItemWithTitle:previous];
     } else if (remembered.length && [self.portMenu itemWithTitle:remembered]) {
         [self.portMenu selectItemWithTitle:remembered];
     } else {
+        NSMenuItem *adapter = nil;
         for (NSMenuItem *item in self.portMenu.itemArray) {
-            if (TX500PortLooksLikeUSBSerial(item.title)) { [self.portMenu selectItem:item]; break; }
+            if (TX500PortLooksLikeUSBSerial(item.title)) { adapter = item; break; }
         }
+        if (adapter) [self.portMenu selectItem:adapter];
+        else if (previous && [self.portMenu itemWithTitle:previous]) [self.portMenu selectItemWithTitle:previous];
     }
     self.portMenu.enabled = self.hasPorts;
     if (![previous isEqualToString:self.portMenu.selectedItem.title]) {

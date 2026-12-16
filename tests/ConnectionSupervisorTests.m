@@ -150,6 +150,67 @@ int main(void) {
         radio.silent = NO;
         Check([core transmit:NO owner:@"Station" error:nil], @"The fixture returns to receive");
 
+        // A sound chip that is on USB but never got an audio device is restarted by the app.
+        {
+            inputs = @[@{@"name": @"MacBook Pro Microphone", @"uid": @"builtin"}];
+            supervisor.radioAudioUID = saved;
+            __block double now = 1000; __block uint32_t chipAt = 0; __block NSUInteger restarts = 0; __block BOOL restartOK = YES;
+            supervisor.clock = ^double { return now; };
+            supervisor.soundChipLocator = ^uint32_t(NSString *port) { return [port isEqual:cable] ? chipAt : 0; };
+            supervisor.soundChipRestarter = ^BOOL(NSString *port) { (void)port; restarts++; return restartOK; };
+            [log removeAllObjects];
+            [supervisor evaluate]; Spin();
+            Check(supervisor.soundChipRescue == TX500SoundChipRescueIdle && restarts == 0 && [supervisor.summary isEqual:@"Radio connected, audio missing"], @"With no sound chip on the bus there is nothing to restart");
+            chipAt = 0x00120000;
+            [supervisor evaluate]; Spin();
+            Check(supervisor.soundChipRescue == TX500SoundChipRescueWorking && restarts == 0 && [supervisor.summary isEqual:@"Radio connected, starting its sound chip"], @"A chip just seen without audio is given a few seconds first");
+            now += 3; [supervisor evaluate];
+            Check(restarts == 0, @"Three seconds is not yet long enough to interfere");
+            now += 3; [supervisor evaluate]; Spin();
+            Check(restarts == 1 && supervisor.soundChipRestarts == 1 && [log.lastObject containsString:@"attempt 1 of 3"], @"After five seconds without audio the chip is restarted, and the log says so");
+            now += 3; [supervisor evaluate];
+            Check(restarts == 1, @"A restart is given time to show before the next one");
+            // It worked: the audio device appears.
+            inputs = @[@{@"name": @"USB Audio Device", @"uid": saved}];
+            now += 3; [supervisor evaluate]; Spin();
+            Check(supervisor.audioPresent && supervisor.soundChipRescue == TX500SoundChipRescueIdle && supervisor.soundChipRestarts == 0 && restarts == 1 &&
+                  [log.lastObject containsString:@"Radio connected"] && [[log componentsJoinedByString:@"\n"] containsString:@"started after 1 restart by the app"], @"When audio appears the rescue ends and is recorded");
+            // Never while the chip already has an audio device under another ID.
+            supervisor.radioAudioUID = @"AppleUSBAudioEngine:Acme:Other Interface:3300000:1,2";
+            inputs = @[@{@"name": @"Radio Codec", @"uid": @"AppleUSBAudioEngine:Burr-Brown:Radio Codec:120000:1,2"}];
+            now += 60; [supervisor evaluate]; now += 60; [supervisor evaluate];
+            Check(!supervisor.audioPresent && restarts == 1 && supervisor.soundChipRescue == TX500SoundChipRescueIdle, @"A chip that has an audio device is not restarted because the station names another input");
+            // Stuck for good: three restarts, then the operator is told to replug.
+            supervisor.radioAudioUID = saved; inputs = @[@{@"name": @"MacBook Pro Microphone", @"uid": @"builtin"}];
+            restarts = 0;
+            for (int i = 0; i < 12; i++) { now += 3; [supervisor evaluate]; }
+            Spin();
+            Check(restarts == 3 && supervisor.soundChipRescue == TX500SoundChipRescueGaveUp && [supervisor.advice containsString:@"replug"], @"After three restarts without audio it gives up and says to replug");
+            now += 600; [supervisor evaluate];
+            Check(restarts == 3, @"Having given up, it does not keep restarting");
+            // Replugged (the chip leaves the bus, then returns): the count starts again.
+            chipAt = 0; [supervisor evaluate];
+            Check(supervisor.soundChipRescue == TX500SoundChipRescueIdle, @"A chip that left the bus is no longer being rescued");
+            chipAt = 0x00120000; restarts = 0;
+            [supervisor evaluate]; now += 6; [supervisor evaluate];
+            Check(restarts == 1, @"After a replug the rescue is available again");
+            // Not while a tool screen holds the port, and not without the radio's cable selected.
+            inputs = @[@{@"name": @"USB Audio Device", @"uid": saved}]; [supervisor evaluate];
+            inputs = @[@{@"name": @"MacBook Pro Microphone", @"uid": @"builtin"}]; restarts = 0;
+            [core suspend:nil];
+            for (int i = 0; i < 6; i++) { now += 3; [supervisor evaluate]; }
+            Check(supervisor.state == TX500LinkPaused && restarts == 0, @"Nothing is restarted while a tool screen has the port");
+            [core selectOwner:@"Station" port:cable error:nil];
+            supervisor.selectedPort = headset;
+            for (int i = 0; i < 6; i++) { now += 3; [supervisor evaluate]; }
+            Check(restarts == 0, @"Nothing is restarted unless the radio's own cable is the selected port");
+            supervisor.selectedPort = cable;
+            supervisor.soundChipLocator = nil; supervisor.soundChipRestarter = nil;
+            supervisor.radioAudioUID = @"usb-1";
+            inputs = @[@{@"name": @"MacBook Pro Microphone", @"uid": @"builtin"}, @{@"name": @"USB Audio Device", @"uid": @"usb-1"}];
+            [supervisor evaluate]; Spin();
+        }
+
         // The cable is pulled.
         ports = @[headset];
         [supervisor evaluate]; Spin();

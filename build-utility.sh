@@ -155,14 +155,14 @@ sh scripts/prepare-sparkle.sh
 echo "Compiling universal binary for $BIN_NAME $NEW_VER ($NEW_BUILD) (arm64 & x86_64)..."
 clang -O2 -Wall -Wextra -Wno-unused-parameter -Werror -fobjc-arc \
     -arch arm64 -arch x86_64 -mmacosx-version-min=12.0 \
-    -framework Cocoa -framework Network -framework UniformTypeIdentifiers -framework AVFoundation -framework CoreAudio -framework AudioToolbox -framework WebKit -framework Security -lsqlite3 \
+    -framework Cocoa -framework Network -framework UniformTypeIdentifiers -framework AVFoundation -framework CoreAudio -framework AudioToolbox -framework WebKit -framework Security -framework IOKit -lsqlite3 \
     -IHeaders -ISources -IHeaders/cft8 -ISources/cft8 \
     -FVendor/Sparkle -framework Sparkle -Wl,-rpath,@executable_path/../Frameworks \
     Sources/Lab599AppUpdater.m Sources/Lab599Utility.m Sources/Lab599FirmwareCatalog.m Sources/TX500Transfer.m Sources/TX500TimeSync.m Sources/TX500TimeDiscipline.m Sources/Lab599SerialPort.m Sources/TX500CATTest.m Sources/TX500Configuration.m Sources/TX500ProfilesAndBackup.m Sources/TX500SettingsModel.m Sources/TX500ScreenModel.m Sources/TX500ScreenRenderer.m Sources/TX500ScreenCaptureController.m Sources/Lab599ToolsController.m Sources/Lab599DriverController.m Sources/Lab599DocsController.m Sources/Lab599HelpController.m Sources/TXGaugeView.m Sources/TX500TelemetryEngine.m Sources/Lab599TelemetryController.m Sources/TX500PowerCalibration.m Sources/TX500PowerCalibrationController.m Sources/Lab599FeedbackController.m Sources/TX500CWAudioDecoder.m Sources/TX500CWKeyer.m Sources/TX500CWQSOAssistant.m Sources/TX500CWSpectrumView.m Sources/TX500CWStationController.m Sources/TX500AudioEngine.m Sources/TX500AudioVisualizerView.m Sources/TX500AudioMonitorController.m \
     Sources/TX500FT8Message.m Sources/TX500FT8AudioEngine.m Sources/TX500FT8AutoEngine.m Sources/TX500FT8WaterfallView.m Sources/TX500FT8StationController.m Sources/TX500WorldMapView.m \
     Sources/TX500LogbookManager.m Sources/TX500CallsignLookupService.m Sources/TX500CloudSyncEngine.m Sources/TX500WebAuthenticatorController.m Sources/TX500CloudSettingsController.m Sources/TX500LogbookController.m \
     Sources/TX500DXCluster.m Sources/TX500DXClusterController.m \
-    Sources/TX500StationCore.m Sources/TX500ConnectionSupervisor.m Sources/TX500StationCheck.m Sources/TX500RadioAudioInput.m Sources/TX500RigctlServer.m Sources/TX500XaraModem.m Sources/TX500WinlinkController.m Sources/TX500StationStore.m Sources/TX500PSKReporter.m Sources/TX500StationController.m \
+    Sources/TX500StationCore.m Sources/TX500ConnectionSupervisor.m Sources/TX500USBSoundChip.m Sources/TX500StationCheck.m Sources/TX500RadioAudioInput.m Sources/TX500RigctlServer.m Sources/TX500XaraModem.m Sources/TX500WinlinkController.m Sources/TX500StationStore.m Sources/TX500PSKReporter.m Sources/TX500StationController.m \
     Sources/TX500VoiceCATRadio.m Sources/TX500VoiceAudio.m Sources/TX500VoiceLibrary.m Sources/TX500VoiceKeyer.m Sources/TX500VoiceKeyerController.m \
     Sources/TX500SSTVEngine.m Sources/TX500SSTVStationController.m Sources/TX500SSTVOptionNotes.m Sources/TX500SSTVLogDraft.m Sources/TX500SSTVRecordingStore.m Sources/TX500FaxEngine.m Sources/TX500FaxStationController.m \
     Sources/TX500ModEngine.m Sources/TX500ModController.m Sources/Lab599FamilyFleet.m \
