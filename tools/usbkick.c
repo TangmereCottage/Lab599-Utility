@@ -44,7 +44,6 @@ static int findChips(Chip *chips) {
     SInt32 vendor = VENDOR_CMEDIA;
     CFMutableDictionaryRef match = IOServiceMatching("IOUSBHostDevice");
     CFNumberRef v = CFNumberCreate(NULL, kCFNumberSInt32Type, &vendor);
-    CFDictionarySetValue(match, CFSTR("idVendor"), v);
     CFRelease(v);
     io_iterator_t iterator = 0;
     if (IOServiceGetMatchingServices(kIOMainPortDefault, match, &iterator) != KERN_SUCCESS) return 0; // consumes match
@@ -52,7 +51,7 @@ static int findChips(Chip *chips) {
     io_service_t service;
     while ((service = IOIteratorNext(iterator))) {
         long location = numberProperty(service, CFSTR("locationID"));
-        if (count < MAX_CHIPS && location > 0) {
+        if (count < MAX_CHIPS && location > 0 && numberProperty(service, CFSTR("idVendor")) == VENDOR_CMEDIA) {
             chips[count].service = service;
             chips[count].location = (uint32_t)location;
             chips[count].product = numberProperty(service, CFSTR("idProduct"));
